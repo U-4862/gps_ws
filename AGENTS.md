@@ -48,6 +48,7 @@ colcon build --packages-select gps --cmake-args -DCMAKE_CXX_COMPILE_COMMANDS=ON
 ### Xbox 手柄监控（示例）
 
 - 低延迟启动：`ros2 launch examples/xbox_joy_demo/joy_demo.launch.py`；GUI：`python3 examples/xbox_joy_demo/example.py`，按 `q` 退出。
+- **手柄直控底盘**：`python3 examples/xbox_joy_demo/xbox_drive.py`（默认 dry-run 只打印，加 `--live` 才真发串口帧）。左摇杆 → x/y，右摇杆 X → z，RT 扳机临时提速 ×1.8，A 键使能、B 键急停，手柄失联 0.5 s 自动停车。`teleop_xbox.launch.py` 只发 `/cmd_vel`，本仓库没有任何节点把它转成 30 字节底盘帧，那条链路是断的——直控请用 `xbox_drive.py`。
 - 需要 teleop 时用 `examples/xbox_joy_demo/teleop_xbox.launch.py`；不要和系统 `teleop_twist_joy` launch 同时跑，避免 `/joy` 双发布者。
 - 硬件：Xbox Series X Controller（蓝牙，USB ID `045E:0B13`，`/dev/input/js0`，input name `bluez-hog-device`，uniq `ac:8e:bd:3c:ef:fc`）。
 - `/joy`：8 轴（`jstest` 名称 `X,Y,Z,Rz,Gas,Brake,Hat0X,Hat0Y`）、15 键（`BtnA,B,C,X,Y,Z,TL,TR,TL2,TR2,Select,Start,Mode,ThumbL,ThumbR`）。
