@@ -36,6 +36,20 @@
     background:#0a0e14;height:92px;align-items:center}
   #strip img{height:78px;border-radius:4px;border:1px solid #2a3441;cursor:pointer;flex:none}
   #strip img:hover{outline:2px solid var(--frame)}
+  /* 灯箱：点缩略图放大，← → 切换，Esc 关闭 */
+  #lb{position:fixed;inset:0;background:#05080cf2;display:none;flex-direction:column;
+    align-items:center;justify-content:center;gap:12px;z-index:60;backdrop-filter:blur(3px)}
+  #lb.on{display:flex}
+  #lb img{max-width:94vw;max-height:80vh;border:1px solid #2c3a4a;border-radius:6px;
+    box-shadow:0 18px 60px #000c;background:#0a0f15}
+  #lb .bar{display:flex;gap:10px;align-items:center;color:#9fb0c4;font-size:12px;
+    flex-wrap:wrap;justify-content:center;max-width:94vw}
+  #lb .bar b{color:#e6edf6;font-weight:600}
+  #lb button{background:#161e28;color:#c6d3e2;border:1px solid #2c3948;border-radius:6px;
+    padding:5px 12px;cursor:pointer;font-size:12px}
+  #lb button:hover{background:#202b38;border-color:#3a4a5e}
+  #lb button:disabled{opacity:.35;cursor:default}
+  #lb .hint{color:#5b6b7e;font-size:11px}
   .lg{display:flex;gap:9px;align-items:center;color:var(--dim);font-size:12px;user-select:none}
   .lg i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:-1px}
   .lg span{cursor:pointer}
@@ -60,11 +74,24 @@
   <aside id="detail"><h3>选中事件</h3><div id="dbody" class="stat">点一个点或一根条</div></aside>
 </div>
 <div id="strip"></div>
+
+<!-- 缩略图放大：点帧条任意一张 -->
+<div id="lb">
+  <img alt="">
+  <div class="bar">
+    <button id="lbPrev">← 上一张</button>
+    <span id="lbInfo"></span>
+    <button id="lbNext">下一张 →</button>
+    <button id="lbOpen">看原图</button>
+    <button id="lbClose">关闭 ✕</button>
+  </div>
+  <div class="hint">← → 切换 · Esc 关闭 · 点空白处关闭</div>
+</div>
 <div id="tip"></div>
 
 <script>
 const KIND_COLOR = {user:"#4ea1ff", assistant:"#8b9bb4", turn:"#2f3a48", say:"#ff9d3d", meta:"#5c6a7c",
-  frame:"#b06cff", fg:"#43d17a", web:"#a78bfa", open:"#39c6d6", file:"#e0b341"};
+  frame:"#b06cff", fg:"#43d17a", web:"#a78bfa", open:"#39c6d6", file:"#e0b341", think:"#c084fc"};
 const TOOL_COLOR = {bash:"#43d17a", read:"#39c6d6", write:"#e0b341", edit:"#e0b341", grep:"#a78bfa",
   glob:"#a78bfa", see_now:"#ff7a45", compress:"#6b7f99", task:"#f472b6", skill:"#22d3ee",
   web_search:"#60a5fa", web_fetch:"#60a5fa", spawn_teammate:"#f59e0b"};
@@ -116,6 +143,11 @@ function lanes(){
     events: s.events
   });
   out.push({key:"__say", label:"see-now 看屏发言", sub:"chat.jsonl", events:data.seenow});
+
+  // 思考轨迹：从会话 jsonl 的 reasoning 块抽出来，单独一条方便点开读全文
+  const th = [];
+  for (const s of data.sessions) for (const e of s.events) if (e.kind === "think") th.push(e);
+  if (th.length) out.push({key:"__think", label:"思考 trajectory", sub:`${th.length} 步 · reasoning`, events:th});
 
   G("看屏帧");
   out.push({key:"frames", label:"抓屏帧", sub:"attachments/objects", events:data.frames});
@@ -241,7 +273,7 @@ function draw(){
           ctx.restore();
         }
       } else {
-        const r = e.kind === "user" ? 4 : 3;
+        const r = e.kind === "user" ? 4 : (e.kind === "think" ? 2 : 3);
         ctx.fillStyle = col;
         ctx.beginPath(); ctx.arc(x, cy, r, 0, 6.284); ctx.fill();
         if (e.kind === "assistant"){ ctx.globalAlpha = .30; ctx.fillRect(x - .5, y + 3, 1, g.laneH - 7); ctx.globalAlpha = 1; }
@@ -335,8 +367,10 @@ function hitTest(px, py){
   return best;
 }
 
+let curDetail = null;      // 右侧详情当前事件，供「单张」灯箱取用
 function showDetail(e){
-  if (!e){ detail.textContent = "点一个点或一根条"; return; }
+  if (!e){ detail.textContent = "点一个点或一根条"; curDetail = null; return; }
+  curDetail = e;
   if (e.kind === "coarse"){
     const b = e._b;
     const kv = [["时段", `${fmt(b.t)} – ${fmt(b.t1)}`],
@@ -354,9 +388,11 @@ function showDetail(e){
   if (e.dur) rows.push(["耗时", (e.dur/1000).toFixed(2) + " s"]);
   if (e.size) rows.push(["输出", (e.size/1024).toFixed(1) + " KB"]);
   let html = rows.map(([k,v]) => `<div class="kv"><b>${k}</b><span>${esc(v)}</span></div>`).join("");
-  if (e.text) html += `<pre>${esc(e.text)}</pre>`;
+  if (e.text && !e.full) html += `<pre>${esc(e.text)}</pre>`;
+  if (e.full) html += `<pre style="color:#c9b6ff">${esc(e.full)}</pre>`;
   if (e.out) html += `<pre>${esc(e.out)}</pre>`;
-  if (e.obj) html += `<img src="${e.obj}" style="width:100%;border-radius:6px;border:1px solid #2a3441">`;
+  if (e.obj) html += `<img class="dlg" src="${e.obj}" title="点击全屏查看"
+    style="width:100%;border-radius:6px;border:1px solid #2a3441;cursor:zoom-in">`;
   detail.innerHTML = html;
 }
 
@@ -425,7 +461,7 @@ function syncExpand(){
 document.getElementById("expandAll").onclick = () => { hiddenLane.clear(); syncExpand(); draw(); };
 
 const legend = document.getElementById("legend");
-[["user","用户"],["assistant","回复"],["tool","工具"],["say","看屏发言"],["frame","抓屏帧"],
+[["user","用户"],["assistant","回复"],["think","思考"],["tool","工具"],["say","看屏发言"],["frame","抓屏帧"],
  ["fg","前台"],["fgx","前台(推测)"],["web","浏览"],["open","打开"],["file","文件"]].forEach(([k,label]) => {
   const el = document.createElement("span");
   el.innerHTML = `<i style="background:${KIND_COLOR[k]||'#7c8fa6'}"></i>${label}`;
@@ -447,15 +483,66 @@ function addCoarseLegend(){
   legend.appendChild(el);
 }
 
+let FR = [];        // 帧条当前内容（新 → 旧）
+let LB = [];        // 灯箱当前列表（可能来自帧条，也可能是详情里的单张）
+let lbIdx = 0;      // 灯箱当前索引
+
+function lbShow(i){
+  if (!LB.length) return;
+  lbIdx = ((i % LB.length) + LB.length) % LB.length;
+  const f = LB[lbIdx];
+  const d = new Date(f.t);
+  const ymd = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+  document.querySelector("#lb img").src = f.obj;
+  document.getElementById("lbInfo").innerHTML =
+    `<b>${fmt(f.t)}</b> · ${ymd} · ${lbIdx+1}/${LB.length}` + (f.text ? ` · ${f.text}` : "");
+  document.getElementById("lbPrev").disabled = LB.length < 2;
+  document.getElementById("lbNext").disabled = LB.length < 2;
+  document.getElementById("lb").classList.add("on");
+}
+function lbClose(){ document.getElementById("lb").classList.remove("on"); }
+function lbStep(d){ if (LB.length) lbShow(lbIdx + d); }
+
+document.addEventListener("keydown", e => {
+  if (!document.getElementById("lb").classList.contains("on")) return;
+  if (e.key === "Escape"){ e.preventDefault(); lbClose(); }
+  else if (e.key === "ArrowLeft"){ e.preventDefault(); lbStep(-1); }
+  else if (e.key === "ArrowRight"){ e.preventDefault(); lbStep(1); }
+});
+
 function strip(){
   const s = document.getElementById("strip");
-  const fr = [...data.frames].sort((a,b) => b.t - a.t).slice(0, 90);
-  s.innerHTML = fr.map(f => `<img src="${f.obj}" title="${fmt(f.t)}"
+  FR = [...data.frames].sort((a,b) => b.t - a.t).slice(0, 90);
+  s.innerHTML = FR.map((f,i) => `<img data-i="${i}" src="${f.obj}" title="${fmt(f.t)}" style="cursor:zoom-in"
     onerror="this.style.background='repeating-linear-gradient(45deg,#1b232e,#1b232e 6px,#151b23 6px,#151b23 12px)';this.title='图片载入失败：'+this.src">`).join("");
+  s.onclick = e => {                       // 点缩略图 → 放大
+    const im = e.target.closest("img[data-i]");
+    if (im) { LB = FR; lbShow(+im.dataset.i); }
+  };
   setTimeout(() => {   // 一次兜底重试：服务刚重启时第一批可能 404
     s.querySelectorAll("img").forEach(im => { if (!im.naturalWidth) im.src = im.src.split("?")[0] + "?t=" + Date.now(); });
   }, 1500);
 }
+
+document.getElementById("lbPrev").onclick  = () => lbStep(-1);
+document.getElementById("lbNext").onclick  = () => lbStep(1);
+document.getElementById("lbClose").onclick = lbClose;
+document.getElementById("lbOpen").onclick  = () => {
+  const src = document.querySelector("#lb img").src;
+  if (src) window.open(src, "_blank");
+};
+document.getElementById("lb").addEventListener("click", e => {
+  if (e.target.id === "lb") lbClose();    // 点背景空白处关闭
+});
+
+// 右侧详情里的图 → 同一个灯箱；若这张也在帧条里，就接着帧条顺序左右翻
+detail.addEventListener("click", ev => {
+  const im = ev.target.closest("img.dlg");
+  if (!im || !curDetail) return;
+  const i = FR.findIndex(f => f.obj === curDetail.obj);
+  if (i >= 0){ LB = FR; lbShow(i); }
+  else { LB = [{ obj: curDetail.obj, t: curDetail.t, text: curDetail.text || "" }]; lbShow(0); }
+});
 addEventListener("resize", () => draw());
 
 fetch("timeline.json").then(r => r.json()).then(d => {

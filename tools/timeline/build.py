@@ -66,6 +66,19 @@ def text_of(msg) -> str:
     return "\n".join(out).strip()
 
 
+def reasoning_of(msg) -> str:
+    """取出 message.content 里的 reasoning（思考）块，拼成全文。"""
+    if not isinstance(msg, dict):
+        return ""
+    out = []
+    for blk in msg.get("content") or []:
+        if isinstance(blk, dict) and blk.get("type") == "reasoning":
+            s = (blk.get("text") or "").strip()
+            if s:
+                out.append(s)
+    return "\n\n".join(out)
+
+
 def clip(s: str, n: int = 300) -> str:
     s = (s or "").replace("\r", "")
     s = s.strip()
@@ -123,9 +136,14 @@ def build_session(path: Path):
                 evs.append({"t": tm, "kind": "user", "name": "user", "text": clip(txt, 400)})
         elif t == "assistant/message":
             d = o.get("data") or {}
-            txt = text_of(d.get("message") or {})
+            msg = d.get("message") or {}
+            txt = text_of(msg)
             if txt:
                 evs.append({"t": tm, "kind": "assistant", "name": "reply", "text": clip(txt, 400)})
+            think = reasoning_of(msg)
+            if think:
+                evs.append({"t": tm, "kind": "think", "name": "think",
+                            "text": clip(think, 180), "full": think[:3000]})
         elif t == "tool/call":
             d = o.get("data") or {}
             cid = d.get("callId")
