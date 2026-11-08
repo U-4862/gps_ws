@@ -166,8 +166,9 @@ class XboxDrive(Node):
         ly = apply_deadzone(self.axes[AX["LY"]], self.args.deadzone) * SIGN_Y
         rx = apply_deadzone(self.axes[AX["RX"]], self.args.deadzone) * SIGN_X
 
-        # RT 扳机临时提速（扳机静止值是 -1，按下到 +1）
-        rt = (self.axes[AX["RT"]] + 1.0) * 0.5
+        # RT 扳机临时提速。**本机实测：扳机静止值是 +1.0，按到底才是 -1.0**
+        # （xpadneo + joy_node 的 Gas/Brake 轴是反的，别照搬常见的 -1→+1 写法）
+        rt = (1.0 - self.axes[AX["RT"]]) * 0.5
         boost = 1.0 + 0.8 * max(0.0, min(1.0, rt))
 
         tx = lx * maxs * boost
