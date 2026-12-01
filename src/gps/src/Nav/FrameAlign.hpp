@@ -147,6 +147,8 @@ inline float clampf(float v, float lo, float hi)
     return (v < lo) ? lo : ((v > hi) ? hi : v);
 }
 
+
+
 /**
  * @brief map 系速度 → 底盘世界系速度
  *
@@ -170,6 +172,8 @@ inline void map_to_chassis_world(float vx_map, float vy_map, float theta_cw,
     vy_c = -s * vx_map + c * vy_map;
 }
 
+
+
 /// 反方向：底盘世界系 → map 系（调试、回放时用）
 inline void chassis_world_to_map(float vx_c, float vy_c, float theta_cw,
                                  float & vx_map, float & vy_map)
@@ -180,8 +184,8 @@ inline void chassis_world_to_map(float vx_c, float vy_c, float theta_cw,
     vy_map = s * vx_c + c * vy_c;
 }
 
-/// 由一次标定测量的位移算 theta_cw
 inline float theta_from_displacement(float dx, float dy)
+/// 由一次标定测量的位移算 theta_cw
 {
     return wrap_pi(std::atan2(dy, dx));
 }
@@ -215,7 +219,7 @@ public:
 
     const FrameAlignConfig & config() const { return cfg_; }
     FrameAlignConfig &       config()       { return cfg_; }
-
+z
     void set_theta_cw(float rad)          { cfg_.theta_cw = wrap_pi(rad); }
     void set_stick_per_mps(float k)       { cfg_.stick_per_mps = k; }
     void set_max_speed(float mps)         { cfg_.max_speed_mps = mps; }
