@@ -31,3 +31,7 @@ src/gps_sim/
 # 旧模型归档（二进制不入库）
 src/vision/models/2026_older_kfs/
 
+# git graph 生成产物（本地可视化，可随时重建；只提交工具本身）
+scripts/git-graph/data.json
+scripts/git-graph/git-graph.html
+
