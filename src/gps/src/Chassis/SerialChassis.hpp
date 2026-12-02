@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <array>
-
+#include <algorithm>
 
 #include "SerialPort/usart.hpp"
 #include "ChassisMsg.hpp"

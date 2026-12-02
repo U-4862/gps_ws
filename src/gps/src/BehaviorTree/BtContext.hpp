@@ -45,4 +45,3 @@ private:
     std::shared_ptr<Sensor> sensor_;
     RunConfig cfg_;
 };
-

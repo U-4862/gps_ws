@@ -4,74 +4,235 @@
 #include <cmath>
 #include <limits>
 
+namespace {
+constexpr float kEps = 1e-6f;
+constexpr float kArriveTol = 0.15f;   // computeOmega 没有 arrive_tol 参数，沿用默认值
+}
 
 // PurePursuit.cpp
+// Command PurePursuit::compute(const State& s, const std::vector<Location>& path,
+//                              float v, float arrive_tol) const
+// {
+//     Command out;
+//     if (path.empty()) { out.arrived = true;return out; }
+
+//     if (path.size() == 1 ) {};
+
+//     const Lookahead la = findLookahead( s, path ,computeLd(v));
+
+//     la.s_target = std::min(la.s_proj + Ld, la.s_total);
+//     
+//     if(!la.valid ){out.arrived= true; return out;}
+
+//     out.lateral_err = la.lateral_err;
+
+//     if(la.dist_goal < arrive_tol && (la.s_total - la.s_proj) < arrive_tol){
+//         out.arrived = true;
+//         return out;
+//     }
+
+
+//     // 1. 最近点 + 横向偏差
+//     float min_dist = std::numeric_limits<float>::infinity(); 
+
+//     std::size_t nearest = 0;
+//     for (std::size_t i = 0; i < path.size(); ++i)/*从前向后遍历*/ { 
+//         const float d = std::hypot(path[i].x - s.x, path[i].y - s.y);//这里算的是distance 绝对距离 
+        
+//         if (d < min_dist) { min_dist = d; nearest = i; }
+//     }
+
+//     out.lateral_err = min_dist;
+
+//     // 2. 到达判断（终点 + 容差），放在算速度之前
+//     if (nearest == path.size() - 1 && min_dist < arrive_tol) {
+//         out.arrived = true;
+//         return out;                     // msg 全零 = 停车帧
+//     }
+
+//     3. 前瞻点
+//     const float Ld = std::max(Ld_min_, k_ * v);
+//     Location target = path.back();
+//     for (std::size_t i = nearest; i < path.size(); ++i) {
+//         if (std::hypot(path[i].x - s.x, path[i].y - s.y) >= Ld) { target = path[i]; break; }
+//     }
+
+
+//     // 4. 车体系
+//     const float dx = target.x - s.x, dy = target.y - s.y;
+//     const float lx =  dx * std::cos(s.theta) + dy * std::sin(s.theta);
+//     const float ly = -dx * std::sin(s.theta) + dy * std::cos(s.theta);
+
+//     const float Ld_act = std::hypot(lx, ly);
+//     if (Ld_act < 1e-3f) return out;     // 退化，保持零帧
+
+//     // 5. 全向轮：速度矢量指向前瞻点（不是 ω！ 输出 vx , vy )
+//     out.msg.x = chassis_protocol::world_vel_to_stick(v * lx / Ld_act);
+//     out.msg.y = chassis_protocol::world_vel_to_stick(v * ly / Ld_act);
+//     out.msg.z = 0.0f;
+
+
+//     return out;
+// }
+
+PurePursuit::Lookahead PurePursuit::findLookahead(const State& s,
+                                                  const std::vector<Location>& path,
+                                                  float Ld) const
+{
+    Lookahead la;
+    if (path.empty()) return la;
+
+    la.s_total = polylineLength(path);
+    la.dist_goal = std::hypot(s.x - path.back().x, s.y - path.back().y);
+
+    std::size_t seg = 0;
+    float t = 0.0f, lateral = 0.0f;
+
+    // 单点路径 / 所有段都退化：没有弧长可言，直接朝最后一个点走
+    if (path.size() == 1 || !projectOnPolyline(s, path, seg, t, lateral)) {
+        la.target = path.back();
+        la.s_proj = 0.0f;
+        la.s_target = 0.0f;
+        la.lateral_err = la.dist_goal;
+        la.valid = true;
+        return la;
+    }
+
+    float s_proj = 0.0f;
+    for (std::size_t i = 0; i < seg; ++i) {
+        s_proj += segmentLength(path[i], path[i + 1]);
+    }
+    s_proj += t * segmentLength(path[seg], path[seg + 1]);
+
+    la.s_proj = std::min(s_proj, la.s_total);
+    la.lateral_err = lateral;
+    // 只许往前看：s_target >= s_proj，且不越过终点
+    la.s_target = std::min(la.s_proj + Ld, la.s_total);
+    la.target = insertPoint(path, la.s_target);
+    la.valid = true;
+    return la;
+}
+
+
+Location PurePursuit::insertPoint(const std::vector<Location>& path, float s)
+{
+    if (path.empty()) return {};
+    if (path.size() == 1 || s <= 0.0f) return path.front();
+
+    float acc = 0.0f;
+    for (std::size_t i = 0; i + 1 < path.size(); ++i) {
+        const float len = segmentLength(path[i], path[i + 1]);
+        if (len < kEps) continue;
+        if (acc + len >= s) {
+            const float tt = std::clamp((s - acc) / len, 0.0f, 1.0f);
+            return {path[i].x + tt * (path[i + 1].x - path[i].x),
+                    path[i].y + tt * (path[i + 1].y - path[i].y)};
+        }
+        acc += len;
+    }
+    return path.back();
+}
+
+float PurePursuit::segmentLength(const Location& a, const Location& b)
+{
+    return std::hypot(b.x - a.x, b.y - a.y);
+}
+
+float PurePursuit::polylineLength(const std::vector<Location>& path)
+{
+    float total = 0.0f;
+    for (std::size_t i = 0; i + 1 < path.size(); ++i) {
+        total += segmentLength(path[i], path[i + 1]);
+    }
+    return total;
+}
+
+
+bool PurePursuit::projectOnPolyline(const State& s, const std::vector<Location>& path,
+                                    std::size_t& seg, float& t, float& lateral)
+{
+    float best = std::numeric_limits<float>::infinity();
+    bool found = false;
+
+    for (std::size_t i = 0; i + 1 < path.size(); ++i) {
+        const float ax = path[i].x, ay = path[i].y;
+        const float dx = path[i + 1].x - ax, dy = path[i + 1].y - ay;
+        const float l2 = dx * dx + dy * dy;
+        if (l2 < kEps) continue;                     // 重复点，跳过
+
+        float tt = ((s.x - ax) * dx + (s.y - ay) * dy) / l2;
+        tt = std::clamp(tt, 0.0f, 1.0f);             // 夹在线段内
+        const float qx = ax + tt * dx, qy = ay + tt * dy;
+        const float d = std::hypot(s.x - qx, s.y - qy);
+
+        if (d < best) {
+            best = d;
+            seg = i;
+            t = tt;
+            lateral = d;
+            found = true;
+        }
+    }
+    return found;
+}
+
+float PurePursuit::computeLd( float v) const {
+    return std::clamp( k_ * std::fabs(v), Ld_min_ ,Ld_max_);
+}
+
+void PurePursuit::bodyFrame(const State& s, const Location& target, float& lx, float& ly)
+{
+    const float dx = target.x - s.x;
+    const float dy = target.y - s.y;
+    lx =  dx * std::cos(s.theta) + dy * std::sin(s.theta);
+    ly = -dx * std::sin(s.theta) + dy * std::cos(s.theta);
+}
+
 Command PurePursuit::compute(const State& s, const std::vector<Location>& path,
                              float v, float arrive_tol) const
 {
     Command out;
-    if (path.empty()) { out.arrived = true;return out; }
-
-    if (path.size() == 1 ) {};
-
-    const Lookahead la = findLookahead( s, path ,computeLd(v));
-
-    if(!la.valid ){out.arrived= true; return out;}
-
-    out.lateral_err = la.lateral_err;
-
-    if(la.dist_goal < arrive_tol && (la.s_total - la.s_proj) < arrive_tol){
+    if (path.empty()) {
         out.arrived = true;
         return out;
     }
 
-
-    // 1. 最近点 + 横向偏差
-    float min_dist = std::numeric_limits<float>::infinity(); 
-
-    std::size_t nearest = 0;
-    for (std::size_t i = 0; i < path.size(); ++i)/*从前向后遍历*/ { 
-        const float d = std::hypot(path[i].x - s.x, path[i].y - s.y);//这里算的是distance 绝对距离 
-        
-        if (d < min_dist) { min_dist = d; nearest = i; }
-    }
-
-    out.lateral_err = min_dist;
-
-    // 2. 到达判断（终点 + 容差），放在算速度之前
-    if (nearest == path.size() - 1 && min_dist < arrive_tol) {
+    const Lookahead la = findLookahead(s, path, computeLd(v));
+    if (!la.valid) {
         out.arrived = true;
-        return out;                     // msg 全零 = 停车帧
+        return out;
+    }
+    out.lateral_err = la.lateral_err;
+
+    // 到达：既在终点附近，也确实走到了路径末尾（防止从旁边擦过就停车）
+    if (la.dist_goal < arrive_tol && (la.s_total - la.s_proj) < arrive_tol) {
+        out.arrived = true;
+        return out;                          // msg 全零 = 停车帧
     }
 
-    3. 前瞻点
-    const float Ld = std::max(Ld_min_, k_ * v);
-    Location target = path.back();
-    for (std::size_t i = nearest; i < path.size(); ++i) {
-        if (std::hypot(path[i].x - s.x, path[i].y - s.y) >= Ld) { target = path[i]; break; }
-    }
+    float lx = 0.0f, ly = 0.0f;
+    bodyFrame(s, la.target, lx, ly);
+    const float L = std::hypot(lx, ly);
+    if (L < 1e-3f) return out;               // 退化：保持零帧
 
-
-    // 4. 车体系
-    const float dx = target.x - s.x, dy = target.y - s.y;
-    const float lx =  dx * std::cos(s.theta) + dy * std::sin(s.theta);
-    const float ly = -dx * std::sin(s.theta) + dy * std::cos(s.theta);
-
-    const float Ld_act = std::hypot(lx, ly);
-    if (Ld_act < 1e-3f) return out;     // 退化，保持零帧
-
-    // 5. 全向轮：速度矢量指向前瞻点（不是 ω！ 输出 vx , vy )
-    out.msg.x = chassis_protocol::world_vel_to_stick(v * lx / Ld_act);
-    out.msg.y = chassis_protocol::world_vel_to_stick(v * ly / Ld_act);
+    out.msg.x = chassis_protocol::world_vel_to_stick(v * lx / L);
+    out.msg.y = chassis_protocol::world_vel_to_stick(v * ly / L);
     out.msg.z = 0.0f;
-
-
     return out;
 }
 
 
 
 
+
+
+
+
+
+
+
+
+/* 废弃的实现 */
 float PurePursuit::computeOmega(const State& state,
                                 const std::vector<Location>& path,
                                 float v) const
