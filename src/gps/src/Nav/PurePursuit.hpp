@@ -1,7 +1,7 @@
 #pragma once
 
 #include <vector>
-#include <algorithm>
+#include <cstddef>
 
 #include "Map/map.h"
 #include "Chassis/SerialChassis.hpp"
@@ -13,28 +13,22 @@ struct Command {
     bool  arrived {false};       // 到终点
 };
 
-/// 当前位姿 (x, y, theta)，theta 为弧度
-struct State
-{
-    float x {0.0f};
-    float y {0.0f};
-    float theta {0.0f};
-};
 
-/*
-    用于插值
-    什么时候插值？
 
-*/
-struct Lookahead
-{
-    Location target{}; // 插入的前视点 
-    float s_proj{0};    //  车在折线上的投影弧长
-    float s_total{0};   // 前视点弧长
-    float lateral_err{0};  //到折线的垂距 vertical  distance 
-    float dist_goal{0};
-    bool valid{false};   
-};  //你
+// /*
+//     用于插值
+//     什么时候插值？
+
+// */
+// struct Lookahead
+// {s
+//     Location target{}; // 插入的前视点 
+//     float s_proj{0};    //  车在折线上的投影弧长
+//     float s_total{0};   // 前视点弧长
+//     float lateral_err{0};  //到折线的垂距 vertical  distance 
+//     float dist_goal{0};
+//     bool valid{false};   
+// };  //你
 
 
 /**
@@ -67,7 +61,13 @@ struct Lookahead
 class PurePursuit
 {
 public:
-
+    /// 当前位姿 (x, y, theta)，theta 为弧度
+    struct State
+    {
+        float x {0.0f};
+        float y {0.0f};
+        float theta {0.0f};
+    };
 
 
     /**
@@ -75,7 +75,7 @@ public:
      * @param k      速度对前瞻距离的增益 (Ld = max(Ld_min, k * v))
      */  
     explicit PurePursuit(float Ld_min = 0.3f, float k = 1.0f , float Ld_max = 0.9f)
-                        : Ld_min_(Ld_min), k_(k) , Ld_max_(Ld_max)  {} //有构造行为就要有函数体
+                        : Ld_min_(Ld_min), k_(k), Ld_max_(Ld_max < Ld_min ? Ld_min : Ld_max)  {} //有构造行为就要有函数体
 
 
 
@@ -98,17 +98,6 @@ public:
                        const std::vector<Location>& path,
                        float v) const;
 
-    /*
-        修复用的look_ahead放下面
-    */
-
-    //先计算是否插值
-    
-    
-    // 将算Ld封到类方法里   clamp(k*_v , min_ld , max_ld) 
-    {
-        return std::clamp( k_ * v ,  Ld_min_  , Ld_max_);
-    }
  
     //进行差值  (给出插值点)
     static Location insertPoint(const std::vector<Location> & path , float s /*弧长*/);
