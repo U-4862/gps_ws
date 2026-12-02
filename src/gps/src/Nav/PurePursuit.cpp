@@ -1,6 +1,6 @@
 #include "PurePursuit.hpp"
 
-#include <algorithm>
+
 #include <cmath>
 #include <limits>
 

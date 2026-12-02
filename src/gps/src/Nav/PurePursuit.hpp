@@ -1,17 +1,11 @@
 #pragma once
 
 #include <vector>
+#include <algorithm>
 
 #include "Map/map.h"
 #include "Chassis/SerialChassis.hpp"
 
-
-
-extern struct Location
-{
-    float x{0.0f};
-    float y{0.0f};
-};
 
 struct Command {
     radar_msg msg {};            // 车体系摇杆量，可直接发串口
@@ -109,18 +103,36 @@ public:
     */
 
     //先计算是否插值
-    Lookahead findLookahead(const State& state , const std::vector<Location> & path , float Ld) const;
+    
     
     // 将算Ld封到类方法里   clamp(k*_v , min_ld , max_ld) 
-    float computeLd( float v ) const{
+    {
         return std::clamp( k_ * v ,  Ld_min_  , Ld_max_);
     }
  
     //进行差值  (给出插值点)
-    static Location insertPoint(const std::vector<Loation> & path , float s /*弧长*/);
+    static Location insertPoint(const std::vector<Location> & path , float s /*弧长*/);
 
 
 private:
+
+    struct Lookahead {
+        Location target{};
+        float s_proj{0.0f}, s_target{0.0f}, s_total{0.0f};
+        float lateral_err{0.0f}, dist_goal{0.0f};
+        bool  valid{false};
+    };
+
+    Lookahead findLookahead(const State& state , const std::vector<Location> & path , float Ld) const;
+    float computeLd( float v ) const;
+
+    /* 新增的弧长投影*/
+    static bool  projectOnPolyline(const State& s, const std::vector<Location>& path,
+                                   std::size_t& seg, float& t, float& lateral);
+    static float segmentLength(const Location& a, const Location& b);
+    static float polylineLength(const std::vector<Location>& path);
+    static void  bodyFrame(const State& s, const Location& target, float& lx, float& ly);
+
     float Ld_min_;
     float k_;
     float Ld_max_;
