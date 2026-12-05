@@ -4,6 +4,7 @@
 #include <string>
 #include <array>
 #include <algorithm>
+#include <cmath>
 
 #include "SerialPort/usart.hpp"
 #include "ChassisMsg.hpp"
@@ -22,17 +23,60 @@ namespace chassis_protocol{
      */
 
     inline constexpr float kStickFullScale   = 150.0f;
-    inline constexpr float kWorldVelFullScale = 3.75f;
+    // 实测标定（docs/calibration.md §3，2026-12-05，**4 秒稳态**尾部拟合）：
+    //   stick  20 → 0.0916    24 → 0.1442    28.22 → 0.1764
+    //          34 → 0.2440   40 → 0.3036 m/s
+    //   最小二乘 v = 0.010473·s − 0.1143  →  **95.5 stick/(m/s)**，死区 10.9 stick
+    // 为什么不用 2.5 s 的扫描：那段尾部还没到稳态，把爬坡摊进去，系统性偏低
+    // 15~20%（28 stick 量出 0.151，4 s 量出 0.176）。控制律要配稳态。
+    // 语义：**斜率**（不是满量程车速）。150 stick 实际约 1.46 m/s。
+    // 历史：3.75f（40 stick/(m/s)）偏小 2.4 倍；1.224f 偏大 22%；1.488f 偏大 18%。
+    inline constexpr float kWorldVelFullScale = 1.571f;
 
+    // 死区：v = 0 处的摇杆量，稳态拟合零点 10.9 stick。
+    // 注意它是**软死区**——12 stick 附近车会以 1~2 cm/s 蠕行，不是硬停。
+    inline constexpr float kStickDeadzone = 10.9f;
+
+    inline constexpr float kChassisYawOffsetDefault = 0.0f ;
+    // 纠正雷达的偏移量
+
+    
+
+    /**
+     * @brief 速度 → 摇杆量，带死区补偿
+     *
+     * 底盘是仿射的（有死区 + 斜率），不是纯比例。只给比例会让低速指令
+     * 落在死区里发不出去：0.15 m/s → 18.4 stick，正好卡在 18 的门槛上。
+     * 补偿后 0.15 m/s → 36.4 stick，实际车速 (36.4−18)/122.5 = 0.15 m/s。
+     *
+     * @note 超过 1.078 m/s 的指令会被钳在 ±150（底盘满量程）。
+     */
     inline float world_vel_to_stick(float mps)
     {
-    return mps * (kStickFullScale / kWorldVelFullScale);
+        if (mps == 0.0f) {
+            return 0.0f;
+        }
+        const float mag = std::fabs(mps) * (kStickFullScale / kWorldVelFullScale)
+                          + kStickDeadzone;
+        const float clamped = std::min(mag, kStickFullScale);
+        return (mps > 0.0f) ? clamped : -clamped;
     }
 
 
+    /**
+     * @brief 摇杆量 → 速度，死区内返回 0
+     *
+     * 与 world_vel_to_stick() 严格互逆（未饱和区间内），
+     * 日志/反馈里用它还原"下了多快"，不会把死区算成速度。
+     */
     inline float stick_to_world_vel(float stick)
     {
-    return stick * (kWorldVelFullScale / kStickFullScale);
+        const float mag = std::fabs(stick);
+        if (mag <= kStickDeadzone) {
+            return 0.0f;
+        }
+        const float mps = (mag - kStickDeadzone) * (kWorldVelFullScale / kStickFullScale);
+        return (stick > 0.0f) ? mps : -mps;
     }
 
 

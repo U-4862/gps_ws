@@ -165,15 +165,56 @@ int main()
 
         // 往返一致
         report(std::fabs(back - 0.197f) < 1e-5f, "stick<->mps round trip");
-        // 但绝对比例与实测不符：实测 25 stick = 0.197 m/s ↔ 126.9 stick/(m/s)，
-        // chassis_protocol 给的是 40 stick/(m/s)，差 3.17 倍。
-        // 这条现在是 FAIL —— 它就是要暴露的缺陷，不是测试写错。
-        const bool matches_measured = std::fabs(stick - 25.0f) < 0.2f;
-        char detail[128];
+
+        // 绝对比例必须落在实测值上。
+        // 权威数据是 2026-12-05 的**4 秒稳态**扫描（尾部 1.5 s 线性拟合）：
+        //   20→0.0916  24→0.1442  28.22→0.1764  34→0.2440  40→0.3036 m/s
+        //   拟合 v = 0.010473·s − 0.1143 → 95.5 stick/(m/s)，死区 10.9
+        // 2.5 s 扫描（28 stick→0.151）已被废弃：尾部没到稳态，系统性偏低 15~20%。
+        // 更早的口径（3.75f 的 40；1.224f 的 122.5；含斜坡的 126.9）同样作废。
+        const float ratio = chassis_protocol::kStickFullScale /
+                            chassis_protocol::kWorldVelFullScale;
+        char detail[160];
         std::snprintf(detail, sizeof(detail),
-                      "got %.2f stick, measured hardware says 25.0 (ratio %.1fx)",
-                      stick, 25.0f / stick);
-        report(matches_measured, "world_vel_to_stick matches measured 126.9 stick/(m/s)", detail);
+                      "got %.1f stick/(m/s); steady-state calibration says 95.5; "
+                      "0.197 m/s -> %.2f stick",
+                      ratio, stick);
+        report(ratio > 90.5f && ratio < 100.5f,
+               "stick/(m/s) ratio matches steady-state calibration (95.5)", detail);
+
+        // 反向：0.15 m/s 必须越过死区，否则轮子不转
+        report(chassis_protocol::stick_to_world_vel(0.0f) == 0.0f,
+               "stick_to_world_vel(0) == 0");
+        report(chassis_protocol::world_vel_to_stick(0.15f) > 14.0f,
+               "0.15 m/s clears the deadband");
+
+        // 死区补偿本身
+        // 稳态拟合零点 10.9 stick；低于它的指令车不动，日志必须显示 0 而不是幻影车速。
+        report(std::fabs(chassis_protocol::kStickDeadzone - 10.9f) < 0.01f,
+               "deadzone constant is 10.9 stick");
+        report(chassis_protocol::stick_to_world_vel(chassis_protocol::kStickDeadzone) == 0.0f,
+               "stick_to_world_vel(deadzone) == 0 (no phantom velocity)");
+        report(chassis_protocol::world_vel_to_stick(0.0f) == 0.0f,
+               "world_vel_to_stick(0) == 0 (no deadzone bias at standstill)");
+
+        {
+            // 0.15 m/s → 0.15*95.5 + 10.9 = 25.2 stick；换算回去必须是 0.15
+            const float s = chassis_protocol::world_vel_to_stick(0.15f);
+            std::snprintf(detail, sizeof(detail),
+                          "got %.2f stick (expect 25.2 = 0.15*95.5 + 10.9)", s);
+            report(std::fabs(s - 25.2f) < 0.2f,
+                   "0.15 m/s -> 25.2 stick (deadzone-compensated)", detail);
+            report(std::fabs(chassis_protocol::stick_to_world_vel(s) - 0.15f) < 1e-5f,
+                   "deadzone-compensated round trip");
+            // 负向对称
+            report(std::fabs(chassis_protocol::world_vel_to_stick(-0.15f) + 25.2f) < 0.2f,
+                   "negative side mirrors positive");
+            // 饱和：底盘满量程 ±150，超出的指令钳住
+            report(chassis_protocol::world_vel_to_stick(5.0f) == chassis_protocol::kStickFullScale,
+                   "large command saturates at +kStickFullScale");
+            report(chassis_protocol::world_vel_to_stick(-5.0f) == -chassis_protocol::kStickFullScale,
+                   "large command saturates at -kStickFullScale");
+        }
     }
 
     // ---------------- 8. 编码幂等 / 无隐藏状态 ----------------

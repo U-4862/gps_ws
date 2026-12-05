@@ -57,15 +57,25 @@ constexpr float kTimeout   = 30.0f;   // Gps_node 的 deadline
 constexpr float kArriveTol = 0.15f;   // compute 的默认 arrive_tol
 
 // ---------------------------------------------------------------- 底盘换算
-// nominal : world_vel_to_stick 用的 150/3.75 = 40 stick/(m/s)
-// measured: 实车实测 0.197 m/s ↔ stick 25 → 126.9 stick/(m/s)
-constexpr float kStickPerMpsNominal  = chassis_protocol::kStickFullScale /
-                                       chassis_protocol::kWorldVelFullScale;
+// nominal : 历史值 —— 常数还是 3.75f 时的 40 stick/(m/s)，留作对照
+// measured: 实车实测 0.197 m/s ↔ stick 25 → 126.9 stick/(m/s)（含起步斜坡，偏小）
+// current : 标定斜率 122.5 stick/(m/s)，即 kStickFullScale/kWorldVelFullScale
+//
+// 底盘是**仿射**的：v = (|s| − 18) / stick_per_mps，死区内 v = 0。
+// 只按纯比例建模会把 18 stick 的死区算成速度，低速段的结论会全错。
+constexpr float kStickPerMpsNominal  = 40.0f;
 constexpr float kStickPerMpsMeasured = 126.9f;
+constexpr float kStickPerMpsCurrent  = chassis_protocol::kStickFullScale /
+                                       chassis_protocol::kWorldVelFullScale;
 
 float stick_to_mps(float stick, float stick_per_mps)
 {
-    return stick / stick_per_mps;
+    const float mag = std::fabs(stick);
+    if (mag <= chassis_protocol::kStickDeadzone) {
+        return 0.0f;
+    }
+    const float mps = (mag - chassis_protocol::kStickDeadzone) / stick_per_mps;
+    return (stick > 0.0f) ? mps : -mps;
 }
 
 // ---------------------------------------------------------------- 几何工具
@@ -267,28 +277,33 @@ int main(int argc, char** argv)
     // ---------------------------------------------------------------- 量纲体检
     std::printf("=== 0. 量纲体检 ===\n");
     const float stick_cmd = chassis_protocol::world_vel_to_stick(0.15f);
-    std::printf("  v=0.15 m/s  →  world_vel_to_stick() = %.2f stick\n", stick_cmd);
-    std::printf("  若底盘名义换算 40.0 stick/(m/s)     → 实际 %.4f m/s\n",
-                stick_cmd / kStickPerMpsNominal);
-    std::printf("  若底盘实测换算 126.9 stick/(m/s)    → 实际 %.4f m/s\n",
-                stick_cmd / kStickPerMpsMeasured);
-    std::printf("  实测换算下跑完 %.2f m 需要 %.1f s，deadline 只有 %.0f s\n\n",
-                polylineLength(kPath), polylineLength(kPath) / (stick_cmd / kStickPerMpsMeasured),
+    std::printf("  v=0.15 m/s  →  world_vel_to_stick() = %.2f stick（含 %.1f stick 死区补偿）\n",
+                stick_cmd, chassis_protocol::kStickDeadzone);
+    std::printf("  若按 %.1f stick/(m/s) 纯比例（不扣死区）→ 实际 %.4f m/s（错）\n",
+                kStickPerMpsCurrent, stick_cmd / kStickPerMpsCurrent);
+    std::printf("  若按 %.1f stick/(m/s) 纯比例（不扣死区）→ 实际 %.4f m/s（错）\n",
+                kStickPerMpsMeasured, stick_cmd / kStickPerMpsMeasured);
+    std::printf("  仿射模型 v=(|s|−%.1f)/%.1f          → 实际 %.4f m/s（对）\n",
+                chassis_protocol::kStickDeadzone, kStickPerMpsCurrent,
+                stick_to_mps(stick_cmd, kStickPerMpsCurrent));
+    std::printf("  仿射模型下跑完 %.2f m 需要 %.1f s，deadline 只有 %.0f s\n\n",
+                polylineLength(kPath),
+                polylineLength(kPath) / stick_to_mps(stick_cmd, kStickPerMpsCurrent),
                 kTimeout);
 
     // ---------------------------------------------------------------- 基线
     std::printf("=== 1. 基线：完全复现 Gps_node.cpp 的参数 ===\n");
     std::printf("    PurePursuit pp(1.0f, 1.0f);  pp.compute(s, path, 0.15)\n");
     {
-        SimCfg base{0.15f, 1.0f, 1.0f, 0.9f, kStickPerMpsNominal, 0.0f};
+        SimCfg base{0.15f, 1.0f, 1.0f, 0.9f, kStickPerMpsCurrent, 0.0f};
         const Result r = simulate(base, do_trace);
-        std::printf("    名义换算：到达=%s  t=%.2fs  末距=%.3f m  偏路径max=%.3f m  抖振=%d\n",
+        std::printf("    当前换算(95.5+死区10.9)：到达=%s  t=%.2fs  末距=%.3f m  偏路径max=%.3f m  抖振=%d\n",
                     r.arrived ? "YES" : "NO", r.t_arrive, r.final_dist, r.max_dev, r.flips);
 
         SimCfg base_m = base;
         base_m.stick_per_mps = kStickPerMpsMeasured;
         const Result rm = simulate(base_m);
-        std::printf("    实测换算：到达=%s  t=%.2fs  末距=%.3f m  偏路径max=%.3f m  抖振=%d%s\n\n",
+        std::printf("    含斜坡126.9：到达=%s  t=%.2fs  末距=%.3f m  偏路径max=%.3f m  抖振=%d%s\n\n",
                     rm.arrived ? "YES" : "NO", rm.t_arrive, rm.final_dist, rm.max_dev, rm.flips,
                     rm.stall_sec > 1.0f ? "  <-- 有 stall" : "");
     }
@@ -299,8 +314,8 @@ int main(int argc, char** argv)
     const float v_list[]  = {0.15f, 0.30f, 0.50f};
 
     for (int si = 0; si < 2; ++si) {
-        const char* scale_name = (si == 0) ? "名义40" : "实测126.9";
-        const float spm = (si == 0) ? kStickPerMpsNominal : kStickPerMpsMeasured;
+        const char* scale_name = (si == 0) ? "稳态95.5" : "含斜坡126.9";
+        const float spm = (si == 0) ? kStickPerMpsCurrent : kStickPerMpsMeasured;
 
         std::printf("--- 底盘换算：%s stick/(m/s) ---\n", scale_name);
         printHeader();
@@ -318,7 +333,7 @@ int main(int argc, char** argv)
     std::printf("=== 3. 朝向敏感性（v=0.15, Ld_min=0.3）===\n");
     printHeader();
     for (float th : {0.0f, 0.7854f, 1.5708f, 3.1416f}) {
-        SimCfg c{0.15f, 0.3f, 1.0f, 0.9f, kStickPerMpsNominal, th};
+        SimCfg c{0.15f, 0.3f, 1.0f, 0.9f, kStickPerMpsCurrent, th};
         std::printf("theta0=%.2f rad  ", th);
         const Result r = simulate(c);
         std::printf("到达=%s t=%.2fs 末距=%.3f 偏路径=%.3f 抖振=%d\n",
@@ -339,7 +354,7 @@ int main(int argc, char** argv)
             float ts[5];
             int   arrived_n = 0, flips = 0;
             for (int k = 0; k < 5; ++k) {
-                SimCfg c{0.15f, Ld, 1.0f, 0.9f, kStickPerMpsNominal, 0.0f};
+                SimCfg c{0.15f, Ld, 1.0f, 0.9f, kStickPerMpsCurrent, 0.0f};
                 c.noise_sigma = sigma;
                 // 用不同初值改变噪声序列
                 const Result r = simulate(c);
@@ -361,7 +376,7 @@ int main(int argc, char** argv)
                 "Ld_min", "到达", "t_arrive", "顶开时偏离", "恢复耗时", "偏路径max");
     std::printf("--------------------------------------------------------------------------------\n");
     for (float Ld : {1.0f, 0.6f, 0.4f, 0.3f, 0.15f}) {
-        SimCfg c{0.15f, Ld, 1.0f, 0.9f, kStickPerMpsNominal, 0.0f};
+        SimCfg c{0.15f, Ld, 1.0f, 0.9f, kStickPerMpsCurrent, 0.0f};
         c.push_t  = 2.0f;
         c.push_dx = 0.25f;   // 纯 +x 顶开（此刻车大致在 (0,0.3) 附近，路径沿 +y，
                              // +x 就是横向）
