@@ -45,21 +45,12 @@ install(TARGETS
   DESTINATION lib/${PROJECT_NAME}
 )
 
-# ---- 测试底盘：用 radar_msg + 30 字节协议与下位机通信 ----------------------
-# 独立可执行文件，离线自测不需要硬件；不影响 gps_node
-add_executable(test_chassis
-  src/Test/test.cpp
-  src/Test/TestChassis.cpp
-)
-target_include_directories(test_chassis PRIVATE
-  src
-  src/Test
-)
-target_link_libraries(test_chassis SerialPort)
-install(TARGETS
-  test_chassis
-  DESTINATION lib/${PROJECT_NAME}
-)
+# ---- src/Test/ 已移出编译链 ------------------------------------------------
+# TestChassis.cpp 里有一份与 SerialChassis.cpp 逐行重复的 encode()。
+# 两份实现同时参与编译，等于给协议留了两个真值源：改一处另一处就漂。
+# 现在协议的唯一实现是 src/Chassis/SerialChassis.cpp。
+# 目录保留在磁盘上仅供查阅，如需重新编译请用 scripts/build-test.sh。
+
 
 # ---- Gps_node.cpp：Pure Pursuit 最简测试（独立 main，不影响上面的 gps_node）----
 # 用法：ros2 run gps gps_pp_test

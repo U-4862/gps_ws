@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
 # ============================================================================
-# build-test.sh —— 单独构建 TestChassis 自测程序
+# build-test.sh —— 单独构建 TestChassis 自测程序（g++ 直编，不经 CMake/colcon）
 #
-# 为什么需要它：
-#   colcon build --packages-select gps 会连带编译 gps_node.cpp，
-#   目前 map/map.h 里 GraphEdge 未定义导致整个包失败，
-#   连带 test_chassis 也出不来。这个脚本用**独立 cmake 目录**
-#   只编 test_chassis 这一个 target，完全绕开 gps_node。
+# 为什么不再走 CMake：
+#   src/Test/ 已经从 colcon 编译链里移出去了（src/gps/CMakeLists.txt 里没有
+#   test_chassis target）。移出去的原因见那份 CMakeLists 的注释：TestChassis.cpp
+#   里有一份与 SerialChassis.cpp 逐行重复的 encode()，两份同时参与编译等于给
+#   协议留两个真值源。现在协议的唯一实现是 src/Chassis/SerialChassis.cpp。
+#
+#   所以本脚本不再 `cmake --target test_chassis`（那条 target 已经不存在，
+#   而目标路径上留着旧二进制时 make 会静默返回 0，属于假成功），
+#   改成用 g++ 直接把这些源文件编成一个自测程序。
+#
+#   好处：不需要 source ROS、不需要串口、不碰 colcon 的 build/install。
 #
 # 用法：
-#   scripts/build-test.sh               # 构建（Debug，跑一遍自测）
-#   scripts/build-test.sh --run         # 构建后运行自测
+#   scripts/build-test.sh               # 构建（Debug，不运行）
+#   scripts/build-test.sh --run         # 构建后跑一遍自测
 #   scripts/build-test.sh --release     # Release 构建
 #   scripts/build-test.sh --clean       # 删掉独立构建目录重来
 #   scripts/build-test.sh --install     # 装到 install/gps/lib/gps/
@@ -22,22 +28,30 @@
 #
 # 退出码（和 test_chassis 一致，方便脚本判断）：
 #   0  自测（及实发）全部成功
-#   1  自测有失败项
+#   1  编译失败 / 自测有失败项
 #   2  实发阶段失败：串口设备不存在 / 无权限 / 打不开 / 写失败
+#   3  参数错误
 #
 # 产物：
 #   .build-test/test_chassis
 #
-# 注意：这个脚本和 colcon 的 build/ 完全隔离，互不干扰。
-#       GraphEdge 修好后仍然建议用 colcon build，本脚本仅用于快速迭代。
+# 注意：这个脚本和 colcon 的 build/ install/ 完全隔离，互不干扰。
 # ============================================================================
 set -euo pipefail
 
 HERE="$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)"
 WS="$(dirname "$HERE")"
-PKG="$WS/src/gps"
+SRC="$WS/src/gps/src"
 BUILD_DIR="$WS/.build-test"
 TARGET="test_chassis"
+
+# ---------------------------------------------------------------- 源文件
+# 只编这一份自测程序需要的东西，不拉 gps_node / 行为树 / ROS
+SRCS=(
+    "$SRC/Test/test.cpp"
+    "$SRC/Test/TestChassis.cpp"
+    "$SRC/SerialPort/usart.cpp"
+)
 
 # ---------------------------------------------------------------- 参数
 DO_RUN=0
@@ -69,7 +83,7 @@ while [ "$#" -gt 0 ]; do
             echo "未知参数: $arg（用 --help 看用法）" >&2
             echo "提示：要传参数给 test_chassis，用 -- 分隔，例如：" >&2
             echo "      $0 --run -- --live /dev/ttyUSB0" >&2
-            exit 2
+            exit 3
             ;;
     esac
 done
@@ -79,77 +93,58 @@ if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
     DO_RUN=1
 fi
 
-# ---------------------------------------------------------------- 环境
-# 独立进程里 source，不影响你当前终端
-if [ -z "${ROS_DISTRO:-}" ] || [ ! -d "/opt/ros/${ROS_DISTRO:-}" ]; then
-    if [ -f /opt/ros/humble/setup.bash ]; then
-        # ROS 的 setup.bash 会引用未定义变量（AMENT_TRACE_SETUP_FILES 等），
-        # 和 set -u 冲突，source 期间临时关掉
-        set +u
-        # shellcheck disable=SC1091
-        . /opt/ros/humble/setup.bash
-        set -u
-    else
-        echo "✗ 找不到 /opt/ros/humble/setup.bash" >&2
-        exit 1
-    fi
-fi
-
-if ! command -v cmake >/dev/null 2>&1; then
-    echo "✗ 没装 cmake" >&2
+# ---------------------------------------------------------------- 环境检查
+if ! command -v g++ >/dev/null 2>&1; then
+    echo "✗ 没装 g++" >&2
     exit 1
 fi
 
-JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+for f in "${SRCS[@]}"; do
+    if [ ! -f "$f" ]; then
+        echo "✗ 找不到源文件: $f" >&2
+        exit 1
+    fi
+done
 
 # ---------------------------------------------------------------- 清理
-if [ "$DO_CLEAN" -eq 1 ]; then
-    if [ -d "$BUILD_DIR" ]; then
-        echo "→ 清理 $BUILD_DIR"
-        rm -rf "$BUILD_DIR"
-    fi
+if [ "$DO_CLEAN" -eq 1 ] && [ -d "$BUILD_DIR" ]; then
+    echo "→ 清理 $BUILD_DIR"
+    rm -rf "$BUILD_DIR"
 fi
 
-# ---------------------------------------------------------------- 配置
-INSTALL_PREFIX=""
-if [ "$DO_INSTALL" -eq 1 ]; then
-    INSTALL_PREFIX="$WS/install/gps"
-fi
-
-if [ ! -f "$BUILD_DIR/CMakeCache.txt" ]; then
-    echo "→ 配置（$BUILD_TYPE）→ $BUILD_DIR"
-    # BUILD_TESTING=OFF：跳过 ament_lint_auto，那些只跟代码风格有关，
-    #                     还会额外拖一堆测试依赖进来
-    cmake -S "$PKG" -B "$BUILD_DIR" \
-          -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
-          -DBUILD_TESTING=OFF \
-          ${INSTALL_PREFIX:+-DCMAKE_INSTALL_PREFIX="$INSTALL_PREFIX"} \
-          >/dev/null
-    echo "  ✓ 配置完成"
-else
-    echo "→ 复用已有配置：$BUILD_DIR"
-    # 保证缓存里的 BUILD_TYPE 和安装前缀和本次参数一致
-    cmake -S "$PKG" -B "$BUILD_DIR" \
-          -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
-          -DBUILD_TESTING=OFF \
-          ${INSTALL_PREFIX:+-DCMAKE_INSTALL_PREFIX="$INSTALL_PREFIX"} \
-          >/dev/null
-fi
-
-# ---------------------------------------------------------------- 构建
-echo "→ 构建 target: $TARGET（-j$JOBS）"
-cmake --build "$BUILD_DIR" --target "$TARGET" -j"$JOBS"
-
+mkdir -p "$BUILD_DIR"
 BIN="$BUILD_DIR/$TARGET"
+
+# ---------------------------------------------------------------- 编译
+if [ "$BUILD_TYPE" = "Release" ]; then
+    OPT_FLAGS=(-O2 -DNDEBUG)
+else
+    OPT_FLAGS=(-O0 -g)
+fi
+
+echo "→ 编译 $TARGET（$BUILD_TYPE，g++ 直编）"
+set +e
+g++ -std=c++17 -Wall -Wextra \
+    "${OPT_FLAGS[@]}" \
+    -I "$SRC" -I "$SRC/Test" \
+    "${SRCS[@]}" \
+    -pthread \
+    -o "$BIN"
+rc=$?
+set -e
+
+if [ "$rc" -ne 0 ]; then
+    echo "✗ 编译失败（g++ 退出码 $rc）" >&2
+    exit 1
+fi
+
 if [ ! -x "$BIN" ]; then
-    echo "✗ 构建完成但找不到可执行文件: $BIN" >&2
+    echo "✗ 编译完成但找不到可执行文件: $BIN" >&2
     exit 1
 fi
 echo "  ✓ $BIN"
 
 # ---------------------------------------------------------------- 安装
-# 注意：不能用 cmake --install，它会尝试安装所有 target（包括没编译的
-#       gps_node），直接报 "No such file or directory"。这里只拷这一个文件。
 if [ "$DO_INSTALL" -eq 1 ]; then
     DEST="$WS/install/gps/lib/gps"
     echo "→ 安装到 $DEST/"

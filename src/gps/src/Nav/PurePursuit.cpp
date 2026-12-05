@@ -254,7 +254,7 @@ float PurePursuit::computeOmega(const State& state,
         const float d = std::hypot(path[i].x - x, path[i].y - y); //这里算的是distance 距离
 
         if (d < min_dist) //验证是否小于0.3 
-        {
+        { 
             min_dist = d;
             nearest_idx = i;
         }

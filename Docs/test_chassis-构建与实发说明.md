@@ -5,6 +5,13 @@
 >
 > 本文记录：它是什么、之前为什么编不过、现在怎么用、串口打不开怎么排查。
 
+> **状态更新（2026-12-05）：`src/Test/` 已移出编译链。**
+> `src/gps/CMakeLists.txt` 里不再有 `test_chassis` target，`colcon build` 不再产出这个
+> 二进制——原因是 `TestChassis.cpp` 里的 `encode()` 与 `Chassis/SerialChassis.cpp` 逐行
+> 重复，两份同时参与编译等于给协议留两个真值源。目录保留在磁盘上仅供查阅。
+> 需要跑自测时用 `scripts/build-test.sh`（已改为 **g++ 直编**，不经过 CMake/colcon，
+> 也不需要 source ROS），产物仍在 `.build-test/test_chassis`，命令行用法不变。
+
 ---
 
 ## 1. 背景：为什么会有这个东西

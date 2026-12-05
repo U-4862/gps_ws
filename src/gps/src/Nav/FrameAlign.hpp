@@ -219,7 +219,7 @@ public:
 
     const FrameAlignConfig & config() const { return cfg_; }
     FrameAlignConfig &       config()       { return cfg_; }
-z
+
     void set_theta_cw(float rad)          { cfg_.theta_cw = wrap_pi(rad); }
     void set_stick_per_mps(float k)       { cfg_.stick_per_mps = k; }
     void set_max_speed(float mps)         { cfg_.max_speed_mps = mps; }
