@@ -92,10 +92,64 @@ L0  纯函数 ── 毫秒级、确定性、CI 全绿     ← 每次提交
 
 原则：**下层不绿，上层不上**。L0 的问题不要用上车去发现。
 
+### 3.1.1 一键回归（2026-12-05 新增）
+
+**`scripts/run-tests.sh`** —— 一条命令跑完全部离线检查并把结果归档：
+
+```bash
+scripts/run-tests.sh                 # 全跑（增量构建）
+scripts/run-tests.sh --fresh-build   # 删 build/gps 全量重编，唯一的真·零警告检查
+scripts/run-tests.sh --quick         # 跳过构建，改脚本时用
+scripts/run-tests.sh --compare       # 跑完与上一份报告对比指标
+scripts/run-tests.sh --list          # 列历史（test-reports/HISTORY.tsv）
+```
+
+它跑 7 个套件：`build`（零警告）/ `protocol`（L0 47 项）/ `selftest`（20 项）/
+`ppsim`（PP 仿真）/ `gpsnode`（Gps_node 硬件在环，见 3.1.2）/ `static`（py+sh+C 语法）/
+`audit`（一致性审计：死代码复活、双真值源、测试文件是否接入构建、编译链外头文件可编译性）。
+可选 `--live` 只做实机前置预检，不启动任何东西。
+
+每次运行落到 `test-reports/<时间戳>/`：`report.md`（人读）、`summary.json`
+（机读 + `--compare` 用）、`env.txt`（git/diff 指纹/工具链/标定常数快照）、
+`logs/*.log`（每套件完整输出）、`metrics.tsv`。`test-reports/` 已在
+`.gitignore` 里——长期留档的结论请写进 docs/，不要指望归档目录进版本库。
+
+退出码：`0` PASS 或仅 WARN，`1` 有 FAIL，`3` 仅 WARN 且加了 `--strict`。
+
+### 3.1.2 Gps_node 硬件在环（2026-12-05 新增）
+
+**问题**：`src/gps/src/Gps_node.cpp:25` 把 `SerialChassis serial_tst_chassis_1("/dev/ttyUSB0", 115200)`
+放在**全局作用域**——进程一起来就开串口，没有参数、没有注入点，且该文件禁止修改。
+所以「不接车就能测 Gps_node」要么靠改源码，要么靠截 `open()`。
+
+**做法**：`src/gps/test/fake_serial.c` 编成 `LD_PRELOAD` 垫片，只把
+`open("/dev/ttyUSB0", ...)` 的路径字符串换成 `$GPS_FAKE_SERIAL` 指向的 pty。
+波特率、原始模式、`tcdrain` 全部走内核 pty 的真实语义，**测的是真二进制**。
+
+```bash
+scripts/test-gpsnode.sh              # 无硬件闭环跑一遍并归档
+scripts/test-gpsnode.sh --replay --dir test-reports/<stamp>/gpsnode   # 重算旧结果
+scripts/test-gpsnode.sh --live       # 只做真机预检，不动车
+scripts/test-gpsnode.sh --live --yes-move   # 真发帧（车会动）
+```
+
+`scripts/gpsnode_sim.py` 负责另一半：开 pty、以 50 Hz 往 `/odom_map` 发 Odometry、
+把收到的 30 字节帧按**源码里的换算常数**回算成速度并积分出「车会走到哪」。
+闭环是必须的——Gps_node 每 50 ms 读 odom 重算，纯回放测的是另一条路。
+换算常数与期望巡航速度都从 `SerialChassis.hpp` / `Gps_node.cpp` **现读**，
+不在测试脚本里复制一份（第二真值源正是 `audit` 套件要防的）。
+
+判定项（FAIL 级）：进程退出码 / 帧率 20 Hz / 帧全部合法（头尾校验和）/ 闭环到达终点 /
+看门狗未误触发 / 巡航速度符合源码参数。WARN 级：`z` 分量恒为 0、辅助字段未填充。
+
+**已知局限**：仿真用的是理想执行器（指令速度立刻兑现、无打滑无延迟）。它证明的是
+「导航逻辑 + 协议编码 + 时序」自洽，不替代上车。真机模式（`--live --yes-move`）会把
+pty 中继到真串口并旁路录帧，那时 odom 来自真实 FAST_LIO，到达判定自动跳过。
+
 ### 3.2 L0 纯函数层（已交付）
 
 **工具**：`scripts/test-protocol.sh`（直接 g++，绕过 colcon，零 ROS 依赖）
-**现状**：29/30 通过，1 项 FAIL 是**故意暴露的真实缺陷**（量纲 3.17 倍）。
+**现状**：47/47 通过（2026-12-05；量纲项已按实测标定修正，不再有故意的 FAIL）。
 
 | # | 用例 | 判据 | 结果 |
 |---|---|---|---|

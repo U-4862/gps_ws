@@ -180,13 +180,11 @@ float PurePursuit::computeLd( float v) const {
     return std::clamp( k_ * std::fabs(v), Ld_min_ ,Ld_max_);
 }
 
-void PurePursuit::bodyFrame(const State& s, const Location& target, float& lx, float& ly)
-{
-    const float dx = target.x - s.x;
-    const float dy = target.y - s.y;
-    lx =  dx * std::cos(s.theta) + dy * std::sin(s.theta);
-    ly = -dx * std::sin(s.theta) + dy * std::cos(s.theta);
-}
+// 已删除 bodyFrame()（2026-12-05）。它用 State::theta（车的朝向）把目标方向转进
+// 车体系，但 State::theta 记录的是 odom 的绝对朝向，不是「两个世界系之间的固定夹角
+// Δ」。compute() 现在直接输出 odom 世界系下的方向向量，坐标系旋转统一由
+// chassis_protocol::make_world_velocity_msg(..., frame_delta_) 承担一次。
+// 恢复这个函数会让旋转被扣两次，不要加回来。
 
 Command PurePursuit::compute(const State& s, const std::vector<Location>& path,
                              float v, float arrive_tol) const
@@ -210,14 +208,19 @@ Command PurePursuit::compute(const State& s, const std::vector<Location>& path,
         return out;                          // msg 全零 = 停车帧
     }
 
-    float lx = 0.0f, ly = 0.0f;
-    bodyFrame(s, la.target, lx, ly);
-    const float L = std::hypot(lx, ly);
+    // 世界系方向向量（odom 坐标）
+    const float dx = la.target.x - s.x;
+    const float dy = la.target.y - s.y;
+    const float L  = std::hypot(dx, dy);
     if (L < 1e-3f) return out;               // 退化：保持零帧
 
-    out.msg.x = chassis_protocol::world_vel_to_stick(v * lx / L);
-    out.msg.y = chassis_protocol::world_vel_to_stick(v * ly / L);
-    out.msg.z = 0.0f;
+    // 直接用世界系单位向量乘以速度，经 make_world_velocity_msg 旋转到底盘系。
+    // 旧版先 bodyFrame（−theta）再发出，底盘再应用 Δ，等于旋转扣了两次。
+    // 现在 PurePursuit 只在纯导航层（odom 系）工作，frame_delta_ 由外部注入。
+    // delta 的两部分：装配偏角（常量）+ 机头偏航（可选，逐帧变）。
+    const float delta = frame_delta_ + (delta_follows_yaw_ ? s.theta : 0.0f);
+    out.msg = chassis_protocol::make_world_velocity_msg(
+        v * dx / L, v * dy / L, 0.0f, delta);
     return out;
 }
 

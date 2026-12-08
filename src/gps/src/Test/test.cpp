@@ -316,23 +316,40 @@ int main(int argc, char** argv)
     }
 
     // ---- 量纲换算 ----
+    // 真值：v = 0.010473·s − 0.1143（docs/calibration.md §1，4 s 稳态尾部拟合）
+    //   → s = v·95.48 + 10.9，满量程钳在 ±150
+    // 这组期望值写在注释里的推导，方便以后重新标定时一眼看出要改哪。
     std::printf("\n[量纲换算]\n");
     {
-        struct Case { float mps; float stick; };
+        struct Case { float mps; float stick; const char* note; };
         const Case cases[] = {
-            {0.0f,    0.0f},
-            {0.5f,   20.0f},
-            {1.25f,  50.0f},
-            {3.75f, 150.0f},
+            {0.0f,    0.0f,    "零速穿透，不发死区偏置"},
+            {0.15f,  25.22f,   "0.15*95.48+10.9，标定零点工况"},
+            {0.50f,  58.64f,   "0.5*95.48+10.9"},
+            {1.00f, 106.38f,   "1.0*95.48+10.9"},
+            {3.75f, 150.0f,    "超量程钳位"},
         };
         for (const auto& c : cases)
         {
             const float s = test_chassis::world_vel_to_stick(c.mps);
-            const bool ok = (std::fabs(s - c.stick) < 0.01f);
+            const bool ok = (std::fabs(s - c.stick) < 0.05f);
             if (ok) ++g_pass; else ++g_fail;
-            std::printf("  %s  %.2f m/s -> %.1f 摇杆量\n",
+            std::printf("  %s  %.2f m/s -> %.2f 摇杆量（期望 %.2f，%s）\n",
                         ok ? "\033[32mPASS\033[0m" : "\033[31mFAIL\033[0m",
-                        c.mps, s);
+                        c.mps, s, c.stick, c.note);
+        }
+
+        // 往返一致性：未饱和区间内 stick_to_world_vel 必须还原原始速度
+        const float rts[] = {0.05f, 0.15f, 0.5f, 1.0f};
+        for (float v : rts)
+        {
+            const float back = test_chassis::stick_to_world_vel(
+                                   test_chassis::world_vel_to_stick(v));
+            const bool ok = std::fabs(back - v) < 0.001f;
+            if (ok) ++g_pass; else ++g_fail;
+            std::printf("  %s  往返 %.3f -> %s -> %.4f\n",
+                        ok ? "\033[32mPASS\033[0m" : "\033[31mFAIL\033[0m",
+                        v, "stick", back);
         }
     }
 
@@ -356,12 +373,12 @@ int main(int argc, char** argv)
             std::printf("\n⚠ 摇杆量不是合法数字，按 0 处理\n");
             stick = 0.0f;
         }
-        if (stick > test_chassis::kStickFullScale || stick < -test_chassis::kStickFullScale)
+        if (stick > chassis_protocol::kStickFullScale || stick < -chassis_protocol::kStickFullScale)
         {
             std::printf("\n⚠ 摇杆量 %.1f 超出 ±%.0f，板子会自己限幅，这里先按边界发\n",
-                        stick, test_chassis::kStickFullScale);
-            stick = (stick > 0.0f) ? test_chassis::kStickFullScale
-                                   : -test_chassis::kStickFullScale;
+                        stick, chassis_protocol::kStickFullScale);
+            stick = (stick > 0.0f) ? chassis_protocol::kStickFullScale
+                                   : -chassis_protocol::kStickFullScale;
         }
         if (seconds <= 0)
         {

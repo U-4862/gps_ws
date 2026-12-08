@@ -74,6 +74,8 @@ def main():
     ap.add_argument('--secs', type=float, default=3.0, help='持续秒数')
     ap.add_argument('--rate', type=float, default=20.0, help='发送频率 Hz')
     ap.add_argument('--live', action='store_true', help='真的写串口（否则只打印）')
+    ap.add_argument('--allow-full', action='store_true',
+                    help='允许摇杆量 > 60（默认拦下：实车 150 约 1.2 m/s，2026-12-05 实测过快）')
     a = ap.parse_args()
 
     spin = build_frame(a.x, a.y, a.z)
@@ -85,6 +87,13 @@ def main():
 
     if abs(a.z) > 150 or abs(a.x) > 150 or abs(a.y) > 150:
         print('✗ 摇杆量超出 ±150 满量程', file=sys.stderr)
+        return 2
+
+    peak = max(abs(a.x), abs(a.y), abs(a.z))
+    if peak > 60 and not a.allow_full:
+        print(f'✗ 摇杆量 {peak:.0f} 超过安全上限 60/150；'
+              f'实车工作区间 11~60（约 0.1~0.5 m/s）。真要满速加 --allow-full。',
+              file=sys.stderr)
         return 2
 
     if not a.live:

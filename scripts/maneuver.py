@@ -33,8 +33,8 @@ from nav_msgs.msg import Odometry
 from livox_ros_driver2.msg import CustomMsg
 
 
-STICK_PER_MPS = 122.5       # 1/0.008165
-DEADBAND_STICK = 7.0
+STICK_PER_MPS = 150.0 / 1.571   # docs/calibration.md §1，与 SerialChassis.hpp 同口径
+DEADBAND_STICK = 10.9
 WZ_DEG_PER_STICK = 0.650    # ω(°/s) = 0.650·(|z| − 16.6)
 WZ_DEADBAND = 16.6
 CHASSIS_BACK_BEARING = 270.7   # 底盘正后方在雷达坐标系里的方位角

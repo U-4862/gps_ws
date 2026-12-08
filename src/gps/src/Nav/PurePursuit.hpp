@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdlib>
+
 #include <vector>
 #include <cstddef>
 
@@ -75,7 +77,28 @@ public:
      * @param k      速度对前瞻距离的增益 (Ld = max(Ld_min, k * v))
      */  
     explicit PurePursuit(float Ld_min = 0.3f, float k = 1.0f , float Ld_max = 0.9f)
-                        : Ld_min_(Ld_min), k_(k), Ld_max_(Ld_max < Ld_min ? Ld_min : Ld_max)  {} //有构造行为就要有函数体
+                        : Ld_min_(Ld_min), k_(k), Ld_max_(Ld_max < Ld_min ? Ld_min : Ld_max)
+    {
+        // 坐标系偏角注入（不改代码就能适配不同装配）：
+        //   实测「底盘 +x 摇杆 → 世界系方向」用 scripts/axis-probe.py，结果约 +162°，
+        //   也就是激光/IMU 相对机头装反了约 180°，导航必须把世界系速度反向旋转才对得上。
+        //   2026-12-05 复现：不注入时车会朝目标反方向走，横向误差一路涨过 0.35 m，
+        //   Gps_node.cpp 把摇杆量 ×0.3 → 落到死区 10.9 以下 → 车停住（表现像"链路不通"）。
+        //   不设环境变量时 frame_delta_ 保持 0，行为与旧版完全一致。
+        constexpr float kPi = 3.14159265358979323846f;
+        if (const char* rad = std::getenv("GPS_FRAME_DELTA_RAD")) {
+            frame_delta_ = static_cast<float>(std::atof(rad));
+        }
+        if (const char* deg = std::getenv("GPS_FRAME_DELTA_DEG")) {
+            frame_delta_ = static_cast<float>(std::atof(deg)) * kPi / 180.0f;
+        }
+        // 装反的激光/IMU 让「底盘 +x 在世界系里的朝向」= 当前 odom 偏航 + 装配偏角。
+        // 车一走就转，偏角不跟随机头就会越跑越歪，所以给个开关：
+        //   GPS_FRAME_DELTA_FROM_YAW=1 → compute() 里 delta = frame_delta_ + state.theta
+        if (const char* y = std::getenv("GPS_FRAME_DELTA_FROM_YAW")) {
+            delta_follows_yaw_ = (std::atoi(y) != 0);
+        }
+    }
 
 
 
@@ -102,9 +125,7 @@ public:
     //进行差值  (给出插值点)
     static Location insertPoint(const std::vector<Location> & path , float s /*弧长*/);
 
-
 private:
-
     struct Lookahead {
         Location target{};
         float s_proj{0.0f}, s_target{0.0f}, s_total{0.0f};
@@ -120,10 +141,18 @@ private:
                                    std::size_t& seg, float& t, float& lateral);
     static float segmentLength(const Location& a, const Location& b);
     static float polylineLength(const std::vector<Location>& path);
-    static void  bodyFrame(const State& s, const Location& target, float& lx, float& ly);
 
     float Ld_min_;
     float k_;
     float Ld_max_;
+    // 底盘世界系相对 odom 世界系的偏航偏移（弧度）。
+    // 默认 0（恒等，行为与旧版完全一致）。
+    // 由外部调用 setFrameDelta() 注入实测标定值。
+    float frame_delta_ = 0.0f;
+    // true 时 delta = frame_delta_ + state.theta（机头一转偏角跟着转）。
+    bool  delta_follows_yaw_ = false;
 
+public:
+    void setFrameDelta(float delta_rad) { frame_delta_ = delta_rad; }
+    float frameDelta() const { return frame_delta_; }
 };

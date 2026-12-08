@@ -32,6 +32,7 @@
 
 #include "Chassis/IChassis.hpp"
 #include "Chassis/ChassisMsg.hpp"
+#include "Chassis/SerialChassis.hpp"
 #include "SerialPort/usart.hpp"
 
 namespace test_chassis {
@@ -47,20 +48,19 @@ inline constexpr std::uint8_t kRadarFrameTail = 0xFE;
 // 要改协议，只改 TestChassis.cpp 顶部的那张偏移表。
 
 // ---- 量纲换算 --------------------------------------------------------------
-// 协议：x/y/z 是"摇杆量"，满量程 ±150 对应目标世界速度 ±3.75
-inline constexpr float kStickFullScale   = 150.0f;
-inline constexpr float kWorldVelFullScale = 3.75f;
-
-/// m/s -> 摇杆量（×40）
+// 真值源是 Chassis/SerialChassis.hpp 的 chassis_protocol（docs/calibration.md §1）。
+// 这里不再自带一份常数和自己的线性公式：原来这里是 150/3.75 = ×40 且不带死区补偿，
+// 那是标定前的旧口径（偏小 2.4 倍），测的根本不是生产代码在用的换算。
+// 现在直接转发，自测才有意义。
 inline float world_vel_to_stick(float mps)
 {
-    return mps * (kStickFullScale / kWorldVelFullScale);
+    return chassis_protocol::world_vel_to_stick(mps);
 }
 
 /// 摇杆量 -> m/s
 inline float stick_to_world_vel(float stick)
 {
-    return stick * (kWorldVelFullScale / kStickFullScale);
+    return chassis_protocol::stick_to_world_vel(stick);
 }
 
 using Frame = std::array<std::uint8_t, kRadarFrameLen>;

@@ -19,6 +19,10 @@ __pycache__/
 # build-test.sh 的独立构建目录
 .build-test/
 
+# run-tests.sh 的回归报告归档（每份都带完整日志，属于本地产物；
+# 需要长期留档的结论请把关键数字写进 docs/，不要指望这里进版本库）
+test-reports/
+
 examples/
 
 # 未验证的gps_sim 只在本地测试

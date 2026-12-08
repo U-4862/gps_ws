@@ -46,10 +46,13 @@ BUILD_DIR="$WS/.build-test"
 TARGET="test_chassis"
 
 # ---------------------------------------------------------------- 源文件
-# 只编这一份自测程序需要的东西，不拉 gps_node / 行为树 / ROS
+# 只编这一份自测程序需要的东西，不拉 gps_node / 行为树 / ROS。
+# SerialChassis.cpp 必须在内：TestChassis.cpp 现在转发 chassis_protocol::encode /
+# check_sum_of，把重复实现删掉了，符号只由 SerialChassis.cpp 提供。
 SRCS=(
     "$SRC/Test/test.cpp"
     "$SRC/Test/TestChassis.cpp"
+    "$SRC/Chassis/SerialChassis.cpp"
     "$SRC/SerialPort/usart.cpp"
 )
 

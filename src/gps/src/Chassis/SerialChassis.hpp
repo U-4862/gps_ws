@@ -38,22 +38,25 @@ namespace chassis_protocol{
     inline constexpr float kStickDeadzone = 10.9f;
 
     inline constexpr float kChassisYawOffsetDefault = 0.0f ;
-    // 纠正雷达的偏移量
 
-    
 
     /**
      * @brief 速度 → 摇杆量，带死区补偿
      *
      * 底盘是仿射的（有死区 + 斜率），不是纯比例。只给比例会让低速指令
-     * 落在死区里发不出去：0.15 m/s → 18.4 stick，正好卡在 18 的门槛上。
-     * 补偿后 0.15 m/s → 36.4 stick，实际车速 (36.4−18)/122.5 = 0.15 m/s。
+     * 落在死区里发不出去：0.15 m/s → 14.3 stick，正好卡在 10.9 的门槛上。
+     * 补偿后 0.15 m/s → 25.2 stick，实际车速 (25.2−10.9)/95.5 = 0.15 m/s。
      *
-     * @note 超过 1.078 m/s 的指令会被钳在 ±150（底盘满量程）。
+     * 标定来源：docs/calibration.md §3（4 秒稳态尾部拟合）
+     *   v = 0.010473·s − 0.1143  →  斜率 95.5 stick/(m/s)，零点 10.9 stick
+     *
+     * @note 超过 1.457 m/s 的指令会被钳在 ±150（底盘满量程）。
      */
     inline float world_vel_to_stick(float mps)
     {
-        if (mps == 0.0f) {
+        // 1 μm/s 以下视为零：防止坐标系旋转产生的浮点残差（如 cos(π/2) ≈ 6e-17）
+        // 触发死区偏置，给底盘发出错误的 10.9 stick 指令。
+        if (std::fabs(mps) < 1e-6f) {
             return 0.0f;
         }
         const float mag = std::fabs(mps) * (kStickFullScale / kWorldVelFullScale)
@@ -79,7 +82,24 @@ namespace chassis_protocol{
         return (stick > 0.0f) ? mps : -mps;
     }
 
+    // 纠正fastlio的偏移量，将 world 速度旋转到底盘坐标系
+    inline void world_to_chassis_xy(float vx, float vy, float delta, float& cx, float& cy)
+    {
+        const float c = std::cos(delta), s = std::sin(delta);
+        cx =  vx * c + vy * s;
+        cy = -vx * s + vy * c;
+    }
 
+    inline radar_msg make_world_velocity_msg(float vx, float vy, float wz, float delta)
+    {
+        float cx = 0.0f, cy = 0.0f;
+        world_to_chassis_xy(vx, vy, delta, cx, cy);
+        radar_msg m{};
+        m.x = world_vel_to_stick(cx);
+        m.y = world_vel_to_stick(cy);
+        m.z = wz;
+        return m;
+    }
 
     inline uint16_t crc16(const uint8_t *data, std::size_t len)
     {
@@ -100,6 +120,10 @@ namespace chassis_protocol{
     Frame encode(const radar_msg& radar_msg);
 
     std::uint8_t check_sum_of(const Frame& frame);
+
+    /// 整帧验收：帧头、帧尾、累加和三项全过才算有效。
+    /// 单测用它验证「任一字节被篡改都能发现」；上行帧解析实现后接收侧也用它。
+    bool is_valid_frame(const Frame& frame);
 
 }
 

@@ -4,102 +4,20 @@
  */
 
 #include "TestChassis.hpp"
-
-#include <cstring>
+#include "Chassis/SerialChassis.hpp"
 
 namespace test_chassis {
 
-namespace {
+// 编码已合并到 chassis_protocol::encode（唯一实现，SerialChassis.cpp 内）。
+// 两个 Frame 类型底层同为 std::array<uint8_t,30>，直接赋值。
+Frame encode(const radar_msg& msg)       { return chassis_protocol::encode(msg); }
+std::uint8_t checksum_of(const Frame& f) { return chassis_protocol::check_sum_of(f); }
 
-// ---------------------------------------------------------------------------
-// 30 字节帧的字节偏移表（协议来源：Docs/xcom_测试报文.txt）
-//
-// 纯编码细节，不往头文件放：外部只关心"给我一帧字节"，不关心字段落在第几位。
-// 和下面的 encode() 一一对应，改协议只改这一张表。
-// ---------------------------------------------------------------------------
-namespace off {
-constexpr std::size_t kHead          = 0;    // 0xFF
-constexpr std::size_t kX             = 1;    // float 小端，摇杆量 ±150
-constexpr std::size_t kY             = 5;
-constexpr std::size_t kZ             = 9;
-constexpr std::size_t kTransDist     = 13;   // mm
-constexpr std::size_t kHighErr       = 17;   // mm
-constexpr std::size_t kFrontErr      = 21;   // mm
-constexpr std::size_t kRouteFlag     = 25;   // 注意：协议顺序与结构体不同
-constexpr std::size_t kTransmitBlock = 26;
-constexpr std::size_t kErrorFlag     = 27;
-constexpr std::size_t kChecksum      = 28;   // Σ[1..27] & 0xFF
-constexpr std::size_t kTail          = 29;   // 0xFE
-}  // namespace off
-
-// 校验覆盖范围：[1, 27]，不含帧头，也不含校验位自己
-constexpr std::size_t kChecksumFirst = 1;
-constexpr std::size_t kChecksumLast  = 27;
-
-/// 写 4 字节小端 float —— 不依赖主机字节序，ARM/x86 都能对上电控
-void put_le_f32(std::uint8_t* dst, float value)
+bool frame_valid(const Frame& f)
 {
-    std::uint32_t bits = 0;
-    std::memcpy(&bits, &value, sizeof(bits));       // float -> 位模式
-    dst[0] = static_cast<std::uint8_t>(bits & 0xFFu);
-    dst[1] = static_cast<std::uint8_t>((bits >> 8) & 0xFFu);
-    dst[2] = static_cast<std::uint8_t>((bits >> 16) & 0xFFu);
-    dst[3] = static_cast<std::uint8_t>((bits >> 24) & 0xFFu);
-}
-
-}  // namespace
-
-
-Frame encode(const radar_msg& msg)
-{
-    Frame f{};
-
-    f[off::kHead] = kRadarFrameHead;
-
-    // ---- 6 个 float：偏移与协议完全一致，逐字段写，不用 memcpy(&msg) ----
-    put_le_f32(&f[off::kX],         msg.x);
-    put_le_f32(&f[off::kY],         msg.y);
-    put_le_f32(&f[off::kZ],         msg.z);
-    put_le_f32(&f[off::kTransDist], msg.translation_distance);
-    put_le_f32(&f[off::kHighErr],   msg.high_err);
-    put_le_f32(&f[off::kFrontErr],  msg.front_err);
-
-    // ---- 3 个标志位：注意协议顺序与结构体顺序不同！ ----
-    // 结构体: error_flag, route_flag, transmit_block_flag
-    // 协议  : route_flag, transmit_block_flag, error_flag
-    f[off::kRouteFlag]     = msg.route_flag;
-    f[off::kTransmitBlock] = msg.transmit_block_flag;
-    f[off::kErrorFlag]     = msg.error_flag;
-
-    // ---- 校验和：第 [1]~[27] 字节逐个相加（不含帧头、不含自己） ----
-    std::uint8_t sum = 0;
-    for (std::size_t i = kChecksumFirst; i <= kChecksumLast; ++i)
-    {
-        sum = static_cast<std::uint8_t>(sum + f[i]);
-    }
-    f[off::kChecksum] = sum;
-
-    f[off::kTail] = kRadarFrameTail;
-    return f;
-}
-
-
-std::uint8_t checksum_of(const Frame& frame)
-{
-    std::uint8_t sum = 0;
-    for (std::size_t i = kChecksumFirst; i <= kChecksumLast; ++i)
-    {
-        sum = static_cast<std::uint8_t>(sum + frame[i]);
-    }
-    return sum;
-}
-
-
-bool frame_valid(const Frame& frame)
-{
-    if (frame[off::kHead] != kRadarFrameHead) return false;
-    if (frame[off::kTail] != kRadarFrameTail) return false;
-    return frame[off::kChecksum] == checksum_of(frame);
+    return f[0] == kRadarFrameHead
+        && f[kRadarFrameLen - 1] == kRadarFrameTail
+        && checksum_of(f) == f[kRadarFrameLen - 2];
 }
 
 }  // namespace test_chassis
@@ -108,7 +26,6 @@ bool frame_valid(const Frame& frame)
 // ============================================================================
 // TestChassis
 // ============================================================================
-
 TestChassis::TestChassis(const std::string& port,
                          speed_t baud_rate,
                          int vmin, int vtime_ds)

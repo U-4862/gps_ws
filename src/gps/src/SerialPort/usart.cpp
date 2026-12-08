@@ -65,6 +65,27 @@ bool SerialPort::openPort()
             return false;
         }
 
+        // 波特率不进 tcsetattr 的 errno 通道：传了裸数字（如 115200）时
+        // cfsetospeed 返回 -1 被忽略，端口静默停在旧速率上。回读确认一次，
+        // 让「设置没生效」变成可见错误，而不是诡异的乱码/无响应。
+        termios applied {};
+        if (tcgetattr(fd_, &applied) == 0)
+        {
+            const speed_t want = baud_rate_;
+            const speed_t got_in  = cfgetispeed(&applied);
+            const speed_t got_out = cfgetospeed(&applied);
+            if (got_in != want || got_out != want)
+            {
+                last_error_ = "baud not applied on " + device_ +
+                              ": want speed_t " + std::to_string(static_cast<unsigned long>(want)) +
+                              " (B115200=4098, not 115200), got ispeed " +
+                              std::to_string(static_cast<unsigned long>(got_in)) + " ospeed " +
+                              std::to_string(static_cast<unsigned long>(got_out));
+                closeUnlocked();
+                return false;
+            }
+        }
+
         if (tcflush(fd_, TCIOFLUSH) != 0)
         {
             last_error_ = "tcflush(" + device_ + ") failed: " + std::string(std::strerror(errno));

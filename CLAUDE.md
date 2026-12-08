@@ -5,6 +5,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ***不要修改我的Gps_node.cpp!!!!!!!!! ***
 
+# assertoion ::  测试用 v 设为 0.26m/s 放弃验证跳到较快速度跑路径 要提醒我/tmp/文件才能判断车体走的怎么样
+
 
 # explain
 使用中文解释

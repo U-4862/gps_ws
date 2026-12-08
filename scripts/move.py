@@ -2,7 +2,7 @@
 """闭环挪车：给一个世界系位移，用 odom 反馈把它走完。
 
 为什么必须闭环（上一版开环挪车的教训）：
-  · 底盘是「带回差的仿射系统」：v = 0.008165·stick − 0.057，不是过原点的比例；
+  · 底盘是「带回差的仿射系统」：v = 0.010473·stick − 0.1143，不是过原点的比例；
   · 低档位测出来的 secant 增益（0.0047 m/(stick·s)）外推到高档位会差 1.7 倍；
   · 再叠上起步斜坡，最终实测超了 3.3 倍。
   → 所以不再"算时间发指令"，改成"发一点点、量一下、不够再发"。
@@ -32,8 +32,9 @@ from rclpy.node import Node
 from nav_msgs.msg import Odometry
 
 
-K_STICK_PER_MPS = 122.5
-DEADBAND_STICK = 7.0
+# 与 SerialChassis.hpp world_vel_to_stick() 同口径（docs/calibration.md §1，4 s 稳态）
+K_STICK_PER_MPS = 150.0 / 1.571   # kStickFullScale / kWorldVelFullScale ≈ 95.48
+DEADBAND_STICK = 10.9
 OFF_X_DEG = 90.7          # 底盘 +x 在世界系里的方向偏移
 OFF_Y_DEG = 188.4         # 底盘 +y 在世界系里的方向偏移
 
@@ -69,11 +70,11 @@ def open_port(device):
     return fd
 
 
-def deadband(raw):
-    """摇杆量加回差补偿：太小的直接归零，别让轮子嗡嗡响。"""
-    if abs(raw) < DEADBAND_STICK:
+def vel_to_stick(mps):
+    """m/s → 摇杆量，仿射 + 死区补偿；只有 v≈0 才归零（死区是软的，低速仍可走）。"""
+    if abs(mps) < 1e-6:
         return 0.0
-    return raw + math.copysign(DEADBAND_STICK, raw)
+    return math.copysign(abs(mps) * K_STICK_PER_MPS + DEADBAND_STICK, mps)
 
 
 class Odom(Node):
@@ -186,8 +187,8 @@ def main():
             det = m11 * m22 - m12 * m21
             a = (vx * m22 - vy * m12) / det
             b = (m11 * vy - m21 * vx) / det
-            sx = deadband(a * K_STICK_PER_MPS)
-            sy = deadband(b * K_STICK_PER_MPS)
+            sx = vel_to_stick(a)
+            sy = vel_to_stick(b)
             sx = max(-args.stick_cap, min(args.stick_cap, sx))
             sy = max(-args.stick_cap, min(args.stick_cap, sy))
 

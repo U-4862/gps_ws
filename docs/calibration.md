@@ -161,7 +161,8 @@ inline float wz_to_stick(float wz_rad_s)
 |---|---|---|
 | `src/gps/src/Nav/PurePursuit.cpp:218-219` | `out.msg.x/y = world_vel_to_stick(v*lx/L)` | 自动继承 4.1 的修正 |
 | `src/gps/src/Nav/PurePursuit.cpp:220` | `out.msg.z = 0` | **航向全开环**，要做航向环就填 `wz_to_stick(ω)` |
-| `src/gps/src/Nav/FrameAlign.hpp:48` | `stick_per_mps = 126.9f` | 与 4.1 统一成一个真值源 |
+| `src/gps/src/Nav/FrameAlign.hpp:124` | `stick_per_mps = 126.9f`（作废口径；无生产代码引用） | 与 4.1 统一成一个真值源，或删除 |
+| `scripts/move.py:36-37`、`scripts/maneuver.py:36-37` | 已对齐 4.1：`150/1.571` + `10.9`（2026-12-05，原为作废的 `122.5 + 7.0`） | 无 |
 | `src/gps/src/Chassis/SerialChassis.cpp:133-137` | `emergency_stop()` 只发全零帧 | 全零＝零速，**不是刹车**；不判成功、不回读 |
 
 `Gps_node.cpp` 不需要为标定改动（`AGENTS.md` 硬约束：不要修改 `Gps_node.cpp`）。

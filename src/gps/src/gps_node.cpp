@@ -1672,8 +1672,11 @@ public:
             return BT::NodeStatus::SUCCESS;
         }
 
-        // PD: P on angle error, D damps via IMU ang_vel_z to prevent overshoot
-        double ang_vel = context_->sensor_node->imuData().ang_vel_z;
+        // PD: P on angle error, D damps via IMU ang_vel_z to prevent overshoot.
+        // ang_vel_z 有静态偏置 +0.00439 rad/s（实测静止 45 s 均值，见 docs/data/imu_static_45s_20261205.csv.gz）。
+        // 不扣偏置时，D 项在静止状态不为零（≈ kD * 0.00439 = 0.013），导致容差边界抖振。
+        // 三次独立测量：0.00429 / 0.00439 / 0.00451 rad/s，取静止 45 s 的均值作为校准值。
+        double ang_vel = context_->sensor_node->imuData().ang_vel_z - kWzBias;
         double raw_speed = kP * diff - kD * ang_vel;
         auto z_val = static_cast<uint8_t>(std::clamp(std::abs(raw_speed), 1.0, 20.0));
         Pose2D cmd = (raw_speed > 0) ? kTurnLeft : kTurnRight;
@@ -1697,6 +1700,9 @@ private:
     static constexpr double kYawTolerance = 0.1;
     static constexpr double kP = 10.0;
     static constexpr double kD = 3.0;
+    // IMU wz 静态偏置（实测三次：0.00429 / 0.00439 / 0.00451 rad/s，静止 45 s 均值）。
+    // 不扣偏置时 D 项在静止状态残余 kD * 0.00439 ≈ 0.013，会让 raw_speed 在边界抖振。
+    static constexpr double kWzBias = 0.00439;
     std::shared_ptr<AppContext> context_;
     double target_yaw_ = 0.0;
     chr::steady_clock::time_point deadline_;

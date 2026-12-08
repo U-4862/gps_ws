@@ -94,14 +94,42 @@ namespace chassis_protocol{
     Frame encode(const radar_msg& msg) { return encode_impl(msg); }
     std::uint8_t check_sum_of(const Frame& frame) { return checksum_of(frame); }
 
+    // frame_valid() 已同步桥接出来：自测要用它验证「篡改后能被校验发现」，
+    // 不暴露的话它就是个定义着没人用的函数（-Wunused-function）。
+    // 上行帧解析实现后，接收侧也要用它做整帧验收。
+    bool is_valid_frame(const Frame& frame) { return frame_valid(frame); }
+
     
     
     // namespace chassis_protocol
 }
 
+namespace {
+
+/// Linux 的 speed_t 是「Bxxxx 位掩码常量」（B115200 = 4098），不是波特率数值。
+/// 调用方按人类直觉传 115200 时 cfsetospeed 返回 -1 且被忽略，端口会静默停在
+/// 默认速率上——下位机收到的全是乱码。这里统一规范化：裸数字换成常量，
+/// 已经是 speed_t 的直接透传。
+speed_t to_speed_t(unsigned int baud)
+{
+    switch (baud) {
+        case 9600:   return B9600;
+        case 19200:  return B19200;
+        case 38400:  return B38400;
+        case 57600:  return B57600;
+        case 115200: return B115200;
+        case 230400: return B230400;
+        case 460800: return B460800;
+        case 921600: return B921600;
+        default:     return static_cast<speed_t>(baud);   // 已是 Bxxxx
+    }
+}
+
+}  // namespace
+
 SerialChassis::SerialChassis(const std::string& port,
                          unsigned int baudrate)
-    : serial_(port, baudrate)
+    : serial_(port, to_speed_t(baudrate))
 {
     serial_.openPort();
 }

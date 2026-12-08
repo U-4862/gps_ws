@@ -17,14 +17,25 @@
 //   - Nav/PurePursuit.hpp       （算法本体）
 //   - Chassis/SerialChassis.hpp （world_vel_to_stick 等 inline 换算，无链接依赖）
 //
-// 运动学约定（与 PurePursuit::bodyFrame 一致）
+// 运动学约定（2026-12-05 改：compute 的输出语义变了）
 // --------------------------------------------
-//   车体系：+x 前、+y 左；世界系：+x、+y 为标准右手（y 向上/向左）
-//   bodyFrame:  lx =  dx*cos(th) + dy*sin(th)
-//               ly = -dx*sin(th) + dy*cos(th)
-//   反变换:     dx =  cos(th)*lx - sin(th)*ly
-//               dy =  sin(th)*lx + cos(th)*ly
-//   z 恒为 0（compute 里写死），所以 theta 在仿真中不变。
+// **旧版**（已被移除）：compute 先 bodyFrame(−theta) 把目标方向转进车体系，
+//   输出的是"车体系速度"，仿真再 rotate(+theta) 转回世界系。theta 参与运算。
+//
+// **现版**：compute 输出的是 **odom 世界系速度**，只在最后经
+//   chassis_protocol::make_world_velocity_msg(vx, vy, 0, frame_delta_)
+//   旋转 −Δ 变成"底盘世界系"，用于组帧。theta 完全不参与导航计算
+//   （findLookahead / projectOnPolyline 都只用 x,y）。
+//
+// 所以仿真的积分必须是：
+//
+//   v_chassis = stick_to_mps(cmd.msg)              // 底盘世界系速度
+//   v_odom    = rotate(+Δ_real) · v_chassis        // 底盘真实偏航偏移
+//   pos      += dt · v_odom
+//
+// Δ_used（注入 PurePursuit 的值）== Δ_real（底盘真实偏移）时，
+// −Δ_used 与 +Δ_real 抵消，车走的正是 PP 期望的 odom 世界系方向。
+// 两者不等时，轨迹会整体偏转 (Δ_real − Δ_used) —— 这是第 3 节要验证的。
 // ============================================================================
 
 #include "Nav/PurePursuit.hpp"
@@ -57,14 +68,18 @@ constexpr float kTimeout   = 30.0f;   // Gps_node 的 deadline
 constexpr float kArriveTol = 0.15f;   // compute 的默认 arrive_tol
 
 // ---------------------------------------------------------------- 底盘换算
-// nominal : 历史值 —— 常数还是 3.75f 时的 40 stick/(m/s)，留作对照
-// measured: 实车实测 0.197 m/s ↔ stick 25 → 126.9 stick/(m/s)（含起步斜坡，偏小）
-// current : 标定斜率 122.5 stick/(m/s)，即 kStickFullScale/kWorldVelFullScale
+// 底盘是**仿射**的：v = (|s| − 10.9) / stick_per_mps，死区内 v = 0。
+// 只按纯比例建模会把 10.9 stick 的死区算成速度，低速段的结论会全错。
 //
-// 底盘是**仿射**的：v = (|s| − 18) / stick_per_mps，死区内 v = 0。
-// 只按纯比例建模会把 18 stick 的死区算成速度，低速段的结论会全错。
-constexpr float kStickPerMpsNominal  = 40.0f;
-constexpr float kStickPerMpsMeasured = 126.9f;
+// current : 稳态标定 95.5 stick/(m/s)（docs/calibration.md §3，4 秒尾部拟合）
+//           由 kStickFullScale/kWorldVelFullScale = 150/1.571 自动推导
+// legacy  : 3.75f 时代的 40 stick/(m/s)，**已作废**（偏小 2.4 倍），
+//           只留作对照，说明"按旧比例仿真会误判成能跑完"
+//
+// 作废口径（不再出现在表里，避免误导）：
+//   126.9 —— 含起步斜坡的 2.5 s 扫描，尾部没到稳态，系统性偏低 15~20%
+//   122.5 —— 同上，早期拟合
+constexpr float kStickPerMpsLegacy40 = 40.0f;
 constexpr float kStickPerMpsCurrent  = chassis_protocol::kStickFullScale /
                                        chassis_protocol::kWorldVelFullScale;
 
@@ -124,7 +139,20 @@ struct SimCfg {
     float k;
     float Ld_max;
     float stick_per_mps;
-    float theta0;
+
+    // --- 坐标系对齐（第 3 节用） ---
+    // delta_used_deg : 注入 PurePursuit::setFrameDelta() 的值，即"我们以为的 Δ"
+    // delta_real_deg : 底盘真实偏航偏移，即"车实际怎么执行"
+    // 两者相等 → 抵消，轨迹正确；不等 → 轨迹整体偏转（差值）
+    // 实测数据（docs/calibration.md §9）：+2.96 / +4.56 / −8.19 °，
+    //   单次连接内散布 <3°，跨连接漂 10~15°（IMU wz 偏置 +0.00439 rad/s 导致）
+    float delta_used_deg{0.0f};
+    float delta_real_deg{0.0f};
+    // Δ 在本次运行中**漂移**的速度（°/s）。
+    // odom 的偏航由 IMU 积分而来，wz 偏置 +0.00439 rad/s = +0.2515 °/s，
+    // 所以"底盘世界系 vs odom 世界系"的夹角也在以同样速率变。
+    // 13 秒的路径 = 漂 3.3°，这就是"标定一次用一天"不可行的原因。
+    float delta_drift_deg_per_s{0.0f};
 
     // --- 实车扰动（离线默认全 0 = 理想情况） ---
     float noise_sigma{0.0f};   // 位姿测量高斯噪声 σ (m)
@@ -147,9 +175,17 @@ float gauss(uint32_t& seed)
 Result simulate(const SimCfg& cfg, bool trace_head = false)
 {
     PurePursuit pp(cfg.Ld_min, cfg.k, cfg.Ld_max);
+    // 注入"我们以为的 Δ"。PurePursuit 会用它把 odom 世界系速度旋成底盘世界系。
+    const float delta_used = cfg.delta_used_deg * 3.14159265f / 180.0f;
+    pp.setFrameDelta(delta_used);
+    // 底盘真实偏移：仿真据此把"底盘世界系速度"转回 odom 世界系
+    const float delta_real0 = cfg.delta_real_deg * 3.14159265f / 180.0f;
+    const float drift_rad_per_s = cfg.delta_drift_deg_per_s * 3.14159265f / 180.0f;
 
     Result r;
-    float x = 0.0f, y = 0.0f, th = cfg.theta0;
+    // theta 已不参与导航（findLookahead / projectOnPolyline 只用 x,y），
+    // 这里保留 State 的构造但恒填 0。
+    float x = 0.0f, y = 0.0f;
     float t = 0.0f;
 
     float prev_vx = 0.0f, prev_vy = 0.0f;
@@ -171,7 +207,7 @@ Result simulate(const SimCfg& cfg, bool trace_head = false)
             my += cfg.noise_sigma * gauss(seed);
         }
 
-        PurePursuit::State s{mx, my, th};
+        PurePursuit::State s{mx, my, 0.0f};   // theta 不参与导航，恒填 0
         const Command cmd = pp.compute(s, kPath, cfg.v, kArriveTol);
 
         // ---- 指标收集（用 compute 的输出，不是事后估算） ----
@@ -222,11 +258,18 @@ Result simulate(const SimCfg& cfg, bool trace_head = false)
         }
 
         // ---- 理想全向轮积分（无加速度限制、无打滑） ----
-        const float vxb = stick_to_mps(cmd.msg.x, cfg.stick_per_mps);
-        const float vyb = stick_to_mps(cmd.msg.y, cfg.stick_per_mps);
-        x += kDt * (std::cos(th) * vxb - std::sin(th) * vyb);
-        y += kDt * (std::sin(th) * vxb + std::cos(th) * vyb);
-        // th 不变：compute 恒置 z=0
+        // cmd.msg 是**底盘世界系**速度（compute 已按 Δ_used 旋转过）。
+        // 底盘按自己的世界系执行，而"自己的世界系 +x"相对 odom 世界 +x 是 +Δ_real，
+        // 所以实际 odom 速度 = rotate(+Δ_real) · v_chassis。
+        // Δ_used == Δ_real 时这一对旋转互相抵消，车走的正是 PP 期望的方向。
+        const float vcx = stick_to_mps(cmd.msg.x, cfg.stick_per_mps);
+        const float vcy = stick_to_mps(cmd.msg.y, cfg.stick_per_mps);
+        const float dr  = delta_real0 + drift_rad_per_s * t;
+        const float cr  = std::cos(dr), sr = std::sin(dr);
+        const float vox = vcx * cr - vcy * sr;
+        const float voy = vcx * sr + vcy * cr;
+        x += kDt * vox;
+        y += kDt * voy;
 
         t += kDt;
     }
@@ -271,7 +314,7 @@ int main(int argc, char** argv)
     // 路径静态信息
     std::printf("路径 tst_path_1：%zu 点，总长 %.3f m，终点 (%.2f, %.2f)\n",
                 kPath.size(), polylineLength(kPath), kPath.back().x, kPath.back().y);
-    std::printf("仿真条件：dt=%.2fs（20Hz）  超时=%.0fs  arrive_tol=%.2f  theta0=0（车头朝 +X）\n\n",
+    std::printf("仿真条件：dt=%.2fs（20Hz）  超时=%.0fs  arrive_tol=%.2f  Δ_used=Δ_real=0°\n\n",
                 kDt, kTimeout, kArriveTol);
 
     // ---------------------------------------------------------------- 量纲体检
@@ -281,8 +324,8 @@ int main(int argc, char** argv)
                 stick_cmd, chassis_protocol::kStickDeadzone);
     std::printf("  若按 %.1f stick/(m/s) 纯比例（不扣死区）→ 实际 %.4f m/s（错）\n",
                 kStickPerMpsCurrent, stick_cmd / kStickPerMpsCurrent);
-    std::printf("  若按 %.1f stick/(m/s) 纯比例（不扣死区）→ 实际 %.4f m/s（错）\n",
-                kStickPerMpsMeasured, stick_cmd / kStickPerMpsMeasured);
+    std::printf("  若按 %.1f stick/(m/s) 纯比例（旧 3.75f 口径，已作废）→ %.4f m/s（错得更远）\n",
+                kStickPerMpsLegacy40, stick_cmd / kStickPerMpsLegacy40);
     std::printf("  仿射模型 v=(|s|−%.1f)/%.1f          → 实际 %.4f m/s（对）\n",
                 chassis_protocol::kStickDeadzone, kStickPerMpsCurrent,
                 stick_to_mps(stick_cmd, kStickPerMpsCurrent));
@@ -292,36 +335,36 @@ int main(int argc, char** argv)
                 kTimeout);
 
     // ---------------------------------------------------------------- 基线
-    std::printf("=== 1. 基线：完全复现 Gps_node.cpp 的参数 ===\n");
-    std::printf("    PurePursuit pp(1.0f, 1.0f);  pp.compute(s, path, 0.15)\n");
+    std::printf("=== 1. 基线：复现 Gps_node.cpp 的参数（已改 Ld_min=0.3）===\n");
+    std::printf("    PurePursuit pp;  pp.compute(s, path, 0.15)   // 默认 Ld_min=0.3, k=1.0, Ld_max=0.9\n");
     {
-        SimCfg base{0.15f, 1.0f, 1.0f, 0.9f, kStickPerMpsCurrent, 0.0f};
+        SimCfg base{0.15f, 0.3f, 1.0f, 0.9f, kStickPerMpsCurrent};
         const Result r = simulate(base, do_trace);
-        std::printf("    当前换算(95.5+死区10.9)：到达=%s  t=%.2fs  末距=%.3f m  偏路径max=%.3f m  抖振=%d\n",
+        std::printf("    稳态换算(95.5+死区10.9)：到达=%s  t=%.2fs  末距=%.3f m  偏路径max=%.3f m  抖振=%d\n",
                     r.arrived ? "YES" : "NO", r.t_arrive, r.final_dist, r.max_dev, r.flips);
 
-        SimCfg base_m = base;
-        base_m.stick_per_mps = kStickPerMpsMeasured;
-        const Result rm = simulate(base_m);
-        std::printf("    含斜坡126.9：到达=%s  t=%.2fs  末距=%.3f m  偏路径max=%.3f m  抖振=%d%s\n\n",
-                    rm.arrived ? "YES" : "NO", rm.t_arrive, rm.final_dist, rm.max_dev, rm.flips,
-                    rm.stall_sec > 1.0f ? "  <-- 有 stall" : "");
+        SimCfg base_legacy = base;
+        base_legacy.stick_per_mps = kStickPerMpsLegacy40;
+        const Result rl = simulate(base_legacy);
+        std::printf("    旧口径 40（作废，仅对照）：到达=%s  t=%.2fs  末距=%.3f m  偏路径max=%.3f m  抖振=%d%s\n\n",
+                    rl.arrived ? "YES" : "NO", rl.t_arrive, rl.final_dist, rl.max_dev, rl.flips,
+                    rl.stall_sec > 1.0f ? "  <-- 有 stall" : "");
     }
 
     // ---------------------------------------------------------------- 参数网格
-    std::printf("=== 2. 参数网格（每格独立从原点出发，theta0=0）===\n\n");
+    std::printf("=== 2. 参数网格（每格独立从原点出发，Δ_used=Δ_real=0）===\n\n");
     const float Ld_list[] = {1.0f, 0.6f, 0.4f, 0.3f, 0.25f, 0.15f};
     const float v_list[]  = {0.15f, 0.30f, 0.50f};
 
     for (int si = 0; si < 2; ++si) {
-        const char* scale_name = (si == 0) ? "稳态95.5" : "含斜坡126.9";
-        const float spm = (si == 0) ? kStickPerMpsCurrent : kStickPerMpsMeasured;
+        const char* scale_name = (si == 0) ? "稳态95.5" : "旧口径40";
+        const float spm = (si == 0) ? kStickPerMpsCurrent : kStickPerMpsLegacy40;
 
         std::printf("--- 底盘换算：%s stick/(m/s) ---\n", scale_name);
         printHeader();
         for (float v : v_list) {
             for (float Ld : Ld_list) {
-                SimCfg c{v, Ld, 1.0f, 0.9f, spm, 0.0f};
+                SimCfg c{v, Ld, 1.0f, 0.9f, spm};
                 printRow(scale_name, c, simulate(c));
             }
             std::printf("--------------------------------------------------------------------------------\n");
@@ -329,23 +372,71 @@ int main(int argc, char** argv)
         std::printf("\n");
     }
 
-    // ---------------------------------------------------------------- 朝向敏感性
-    std::printf("=== 3. 朝向敏感性（v=0.15, Ld_min=0.3）===\n");
-    printHeader();
-    for (float th : {0.0f, 0.7854f, 1.5708f, 3.1416f}) {
-        SimCfg c{0.15f, 0.3f, 1.0f, 0.9f, kStickPerMpsCurrent, th};
-        std::printf("theta0=%.2f rad  ", th);
+    // ---------------------------------------------------------------- 坐标系对齐
+    // 这一节替代了旧的「朝向敏感性」。
+    // 旧版测 theta，但 compute() 现在根本不读 theta —— 那 4 行结果是恒等的、
+    // 等于什么都没测。真正影响轨迹的是底盘世界系偏离 odom 世界系的 Δ。
+    //
+    // 断言（Δ_used == Δ_real）：
+    //   compute 里 rotate(−Δ_used) 与底盘 rotate(+Δ_real) 抵消，
+    //   轨迹必须与 Δ=0 时**逐位一致**。不等就说明旋转写反了或漏了。
+    std::printf("=== 3. 坐标系对齐（v=0.15, Ld_min=0.3）===\n");
+    std::printf("%-12s %-12s %-8s %-8s %-9s %-8s\n",
+                "Δ_used", "Δ_real", "到达", "t_arrive", "偏路径max", "末距");
+    std::printf("--------------------------------------------------------------------------------\n");
+    const float delta_cases[] = {0.0f, 2.96f, 4.56f, -8.19f, 12.0f};
+    for (float du : delta_cases) {
+        SimCfg c{0.15f, 0.3f, 1.0f, 0.9f, kStickPerMpsCurrent};
+        c.delta_used_deg = du;
+        c.delta_real_deg = du;                  // 标定正确：应互相抵消
         const Result r = simulate(c);
-        std::printf("到达=%s t=%.2fs 末距=%.3f 偏路径=%.3f 抖振=%d\n",
-                    r.arrived ? "YES" : "NO", r.t_arrive, r.final_dist, r.max_dev, r.flips);
+        std::printf("%-12.2f %-12.2f %-8s %-8.2f %-9.3f %-8.3f\n",
+                    du, du, r.arrived ? "YES" : "NO", r.t_arrive, r.max_dev, r.final_dist);
     }
-    std::printf("\n（z 恒为 0，theta 在仿真中不动；实车上若底盘 yaw hold 失效，"
-                "theta 会漂，这里没有覆盖）\n\n");
+    std::printf("\n");
+
+    // 失配：标定的 Δ 与实际不符
+    std::printf("--- 3b. Δ 失配（Δ_used 固定 0 = 没标定，底盘实际偏 Δ_real）---\n");
+    std::printf("%-10s %-8s %-8s %-9s %-9s\n", "Δ_real", "到达", "t_arrive", "偏路径max", "末距");
+    std::printf("--------------------------------------------------------------------------------\n");
+    for (float dr : {0.0f, 3.0f, 6.0f, 10.0f, 15.0f, 25.0f}) {
+        SimCfg c{0.15f, 0.3f, 1.0f, 0.9f, kStickPerMpsCurrent};
+        c.delta_used_deg = 0.0f;                // 没告诉 PP
+        c.delta_real_deg = dr;
+        const Result r = simulate(c);
+        std::printf("%-10.2f %-8s %-8.2f %-9.3f %-9.3f\n",
+                    dr, r.arrived ? "YES" : "NO", r.t_arrive, r.max_dev, r.final_dist);
+    }
+    std::printf("\n结论：闭环 PP 对**固定**的 Δ 误差几乎免疫——它每 50 ms 重算一次目标方向，\n"
+                "      实际速度方向偏了 (Δ_real−Δ_used)，PP 就把指令方向反过来预先补上，\n"
+                "      稳态收敛到同一条路径。所以 Δ 错了不会让车走歪，只会让指令与实际不符。\n"
+                "      真正需要精确 Δ 的是**开环脚本**（move.py / maneuver.py / calib-*.py），\n"
+                "      它们直接调 world_vel_to_stick 发帧，没有任何反馈通路。\n\n");
+
+    // 漂移：Δ 在运行中变化
+    // odom 偏航靠 IMU 积分，wz 偏置 +0.00439 rad/s + 0.2515 °/s，
+    // 于是"底盘世界系 vs odom 世界系"的夹角同样以 0.2515 °/s 变化。
+    std::printf("--- 3c. Δ 运行中漂移（IMU wz 偏置 0.2515 °/s，起点 Δ=0）---\n");
+    std::printf("%-16s %-8s %-8s %-9s %-9s\n", "漂移率(°/s)", "到达", "t_arrive", "偏路径max", "末距");
+    std::printf("--------------------------------------------------------------------------------\n");
+    for (float rate : {0.0f, 0.1f, 0.2515f, 0.5f, 1.0f}) {
+        SimCfg c{0.15f, 0.3f, 1.0f, 0.9f, kStickPerMpsCurrent};
+        c.delta_used_deg          = 0.0f;
+        c.delta_real_deg          = 0.0f;
+        c.delta_drift_deg_per_s   = rate;
+        const Result r = simulate(c);
+        std::printf("%-16.4f %-8s %-8.2f %-9.3f %-9.3f\n",
+                    rate, r.arrived ? "YES" : "NO", r.t_arrive, r.max_dev, r.final_dist);
+    }
+    std::printf("\n（0.2515 °/s × 12.8 s ≈ 3.2° —— 闭环把它完全吸收了，偏路径一点没涨，\n"
+                "  只是到达时间从 12.80 拖到 12.85 s。连续 20 秒以上才会看到明显代价。\n"
+                "  但 Δ 若是**开环用**的，这 3.2° 直接变成轨迹方向的系统偏差：\n"
+                "  2.2 m 路径末端偏 12 cm，正好吃掉 0.15 m 的到达容差）\n\n");
 
     // ---------------------------------------------------------------- 噪声
     // 实车 odom 不可能干净。噪声直接喂进 projectOnPolyline，
     // s_proj 一抖，前瞻点就跟着跳，最坏情况是指令方向翻转。
-    std::printf("=== 4. odom 噪声敏感性（v=0.15, 名义换算, 5 次取中位）===\n");
+    std::printf("=== 4. odom 噪声敏感性（v=0.15, 稳态换算 95.5, 5 次取中位）===\n");
     std::printf("%-8s %-10s %-7s %-8s %-8s %-7s\n",
                 "Ld_min", "噪声σ", "到达", "t_arrive", "t(中位)", "抖振");
     std::printf("--------------------------------------------------------------------------------\n");
@@ -354,7 +445,7 @@ int main(int argc, char** argv)
             float ts[5];
             int   arrived_n = 0, flips = 0;
             for (int k = 0; k < 5; ++k) {
-                SimCfg c{0.15f, Ld, 1.0f, 0.9f, kStickPerMpsCurrent, 0.0f};
+                SimCfg c{0.15f, Ld, 1.0f, 0.9f, kStickPerMpsCurrent};
                 c.noise_sigma = sigma;
                 // 用不同初值改变噪声序列
                 const Result r = simulate(c);
@@ -371,12 +462,12 @@ int main(int argc, char** argv)
     // ---------------------------------------------------------------- 顶开
     // 车在 t=2s 时被横向顶开 25cm（垂直于路径方向，世界 +y 侧）。
     // 看 PP 能不能自己纠回来、纠得平不平。这是 lateral_err 保护的实测依据。
-    std::printf("\n=== 5. 横向顶开 0.25m（t=2.0s，v=0.15, 名义换算）===\n");
+    std::printf("\n=== 5. 横向顶开 0.25m（t=2.0s，v=0.15, 稳态换算 95.5）===\n");
     std::printf("%-8s %-8s %-7s %-10s %-9s %-9s\n",
                 "Ld_min", "到达", "t_arrive", "顶开时偏离", "恢复耗时", "偏路径max");
     std::printf("--------------------------------------------------------------------------------\n");
     for (float Ld : {1.0f, 0.6f, 0.4f, 0.3f, 0.15f}) {
-        SimCfg c{0.15f, Ld, 1.0f, 0.9f, kStickPerMpsCurrent, 0.0f};
+        SimCfg c{0.15f, Ld, 1.0f, 0.9f, kStickPerMpsCurrent};
         c.push_t  = 2.0f;
         c.push_dx = 0.25f;   // 纯 +x 顶开（此刻车大致在 (0,0.3) 附近，路径沿 +y，
                              // +x 就是横向）

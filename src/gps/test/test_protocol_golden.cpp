@@ -226,6 +226,77 @@ int main()
         report(a == b, "encode is pure (same input -> same bytes)");
     }
 
+    // ---------------- 9. world_to_chassis_xy / make_world_velocity_msg ----------------
+    // 真值来源：
+    //   · Δ=0：旋转是恒等，输出必须与输入完全相同。
+    //   · Δ=+90°（π/2）：
+    //       cx =  vx*cos90 + vy*sin90 =  vy
+    //       cy = -vx*sin90 + vy*cos90 = -vx
+    //     即"底盘 +x 变成 odom +y，底盘 +y 变成 odom -x"，解析解无歧义。
+    //   · 实测 Δ 范围：本次上电 0.9° 散布，但跨连接漂 10~15°（见 docs/calibration.md §9）。
+    //     测试只验解析性质，不绑定一次测量值。
+    {
+        const float pi = 3.14159265358979f;
+        const float eps = 1e-5f;
+        float cx, cy;
+
+        // 恒等：Δ=0，任意 (vx, vy) 不变
+        chassis_protocol::world_to_chassis_xy(1.0f, 2.0f, 0.0f, cx, cy);
+        report(std::fabs(cx - 1.0f) < eps && std::fabs(cy - 2.0f) < eps,
+               "world_to_chassis_xy: delta=0 is identity");
+
+        // 解析 Δ=+90°：(vx=1, vy=0) → (cx=0, cy=-1)
+        chassis_protocol::world_to_chassis_xy(1.0f, 0.0f, pi / 2.0f, cx, cy);
+        report(std::fabs(cx - 0.0f) < eps && std::fabs(cy - (-1.0f)) < eps,
+               "world_to_chassis_xy: delta=+90° (1,0)->(0,-1)");
+
+        // 解析 Δ=+90°：(vx=0, vy=1) → (cx=1, cy=0)
+        chassis_protocol::world_to_chassis_xy(0.0f, 1.0f, pi / 2.0f, cx, cy);
+        report(std::fabs(cx - 1.0f) < eps && std::fabs(cy - 0.0f) < eps,
+               "world_to_chassis_xy: delta=+90° (0,1)->(1,0)");
+
+        // 零速度旋转还是零速度（不产生幻影）
+        chassis_protocol::world_to_chassis_xy(0.0f, 0.0f, pi / 4.0f, cx, cy);
+        report(cx == 0.0f && cy == 0.0f,
+               "world_to_chassis_xy: (0,0) stays (0,0) for any delta");
+
+        // Δ=0 时 make_world_velocity_msg 与 world_vel_to_stick 直接构造结果逐字节一致
+        // （保证没有引入额外变换或副作用）
+        {
+            radar_msg direct{};
+            direct.x = chassis_protocol::world_vel_to_stick(0.3f);
+            direct.y = chassis_protocol::world_vel_to_stick(-0.2f);
+            direct.z = 0.0f;
+            const radar_msg via = chassis_protocol::make_world_velocity_msg(
+                0.3f, -0.2f, 0.0f, 0.0f);
+            report(direct.x == via.x && direct.y == via.y && direct.z == via.z,
+                   "make_world_velocity_msg: delta=0 matches direct stick construction");
+        }
+
+        // Δ=+90° 时 vx=v → 底盘 y=-v，vx=0,vy=v → 底盘 x=v
+        // 验证 stick 值而非裸速度（走完死区补偿这条完整路径）
+        {
+            const float v = 0.3f;
+            const float expect_neg_y_stick = -chassis_protocol::world_vel_to_stick(v);
+            const radar_msg m90 = chassis_protocol::make_world_velocity_msg(
+                v, 0.0f, 0.0f, pi / 2.0f);
+            char det[128];
+            std::snprintf(det, sizeof(det),
+                          "got x=%.2f y=%.2f, expect x≈0 y=%.2f",
+                          m90.x, m90.y, expect_neg_y_stick);
+            report(std::fabs(m90.x) < 0.1f && std::fabs(m90.y - expect_neg_y_stick) < 0.1f,
+                   "make_world_velocity_msg: delta=+90° vx->neg-y stick", det);
+        }
+
+        // wz 不参与旋转：发进去是什么出来还是什么
+        {
+            const radar_msg mwz = chassis_protocol::make_world_velocity_msg(
+                0.0f, 0.0f, 77.0f, pi / 3.0f);
+            report(mwz.z == 77.0f,
+                   "make_world_velocity_msg: wz passes through unchanged");
+        }
+    }
+
     std::printf("\n%d/%d passed, %d failed\n", g_total - g_fail, g_total, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
