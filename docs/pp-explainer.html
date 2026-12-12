@@ -1,0 +1,857 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pure Pursuit 前端讲解 · 投影 / 弧长 / 前视点 / 横向误差</title>
+<style>
+  :root {
+    --bg: #0b1117;
+    --panel: #111b23;
+    --panel-2: #16232d;
+    --line: #22323f;
+    --text: #e7f0f5;
+    --muted: #8ba0ae;
+    --green: #4ade80;
+    --blue: #60a5fa;
+    --orange: #fbbf24;
+    --red: #f87171;
+    --mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    color: var(--text);
+    background:
+      radial-gradient(1100px 560px at 14% -8%, rgba(74, 222, 128, .12), transparent 60%),
+      radial-gradient(900px 500px at 100% 0%, rgba(96, 165, 250, .10), transparent 55%),
+      var(--bg);
+    font-family: "Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+  }
+  header { padding: 22px 28px 8px; }
+  .eyebrow {
+    color: var(--green);
+    font-size: 11px;
+    letter-spacing: .18em;
+    text-transform: uppercase;
+    font-weight: 700;
+  }
+  h1 {
+    margin: 6px 0 5px;
+    font-size: clamp(21px, 2.2vw, 28px);
+    letter-spacing: -.02em;
+    line-height: 1.25;
+  }
+  header p {
+    margin: 0;
+    max-width: 980px;
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.65;
+  }
+  main {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 390px;
+    gap: 16px;
+    padding: 14px 24px 16px;
+  }
+  .stage {
+    position: relative;
+    min-height: 540px;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    overflow: hidden;
+    background:
+      radial-gradient(700px 420px at 35% 20%, rgba(74, 222, 128, .07), transparent 65%),
+      linear-gradient(180deg, #0c141b 0%, #0a1016 100%);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.03), 0 20px 50px rgba(0,0,0,.28);
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: grab;
+    touch-action: none;
+  }
+  canvas:active { cursor: grabbing; }
+  .hud {
+    position: absolute;
+    top: 13px;
+    left: 13px;
+    display: flex;
+    gap: 7px;
+    flex-wrap: wrap;
+    pointer-events: none;
+  }
+  .chip {
+    background: rgba(9, 15, 21, .78);
+    border: 1px solid rgba(255,255,255,.08);
+    border-radius: 999px;
+    padding: 5px 10px;
+    color: var(--muted);
+    font-size: 10.5px;
+    backdrop-filter: blur(10px);
+    white-space: nowrap;
+  }
+  .chip b { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 600; }
+  .legend {
+    position: absolute;
+    left: 13px;
+    bottom: 13px;
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 7px 10px;
+    border: 1px solid rgba(255,255,255,.08);
+    border-radius: 10px;
+    background: rgba(9, 15, 21, .74);
+    color: var(--muted);
+    font-size: 10.5px;
+    backdrop-filter: blur(10px);
+    pointer-events: none;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    display: inline-block;
+    margin-right: 5px;
+    vertical-align: 1px;
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding-top: 11px;
+  }
+  button {
+    border: 1px solid rgba(255,255,255,.10);
+    background: #17242e;
+    color: var(--text);
+    border-radius: 9px;
+    padding: 7px 13px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition: .15s ease;
+  }
+  button:hover { border-color: rgba(74,222,128,.45); background: #1a2a35; }
+  button.primary {
+    background: rgba(74, 222, 128, .16);
+    border-color: rgba(74, 222, 128, .45);
+    color: #b9f6ce;
+  }
+  .ctrl {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+  input[type="range"] {
+    width: 120px;
+    accent-color: var(--green);
+  }
+  .switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--muted);
+    font-size: 11.5px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .switch input { accent-color: var(--orange); }
+  aside {
+    min-height: 0;
+    overflow: auto;
+    padding-right: 3px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .card {
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 13px 15px;
+    background: linear-gradient(180deg, rgba(22,35,45,.92), rgba(14,23,30,.92));
+    box-shadow: 0 8px 24px rgba(0,0,0,.16);
+  }
+  .card h2 {
+    margin: 0 0 7px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    letter-spacing: .02em;
+  }
+  .num {
+    width: 20px;
+    height: 20px;
+    flex: 0 0 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    background: rgba(74,222,128,.14);
+    border: 1px solid rgba(74,222,128,.25);
+    color: #9bf2b7;
+    font-size: 10.5px;
+    font-weight: 700;
+  }
+  .card p {
+    margin: 6px 0;
+    color: #b8c9d4;
+    font-size: 12.2px;
+    line-height: 1.7;
+  }
+  .formula {
+    margin: 8px 0 2px;
+    padding: 8px 10px;
+    border: 1px solid rgba(255,255,255,.07);
+    border-radius: 8px;
+    background: #0a1117;
+    color: #d8e8f1;
+    font-family: var(--mono);
+    font-size: 10.8px;
+    line-height: 1.65;
+    overflow-x: auto;
+    white-space: pre;
+  }
+  .formula .g { color: #86efac; }
+  .formula .b { color: #93c5fd; }
+  .formula .o { color: #fcd34d; }
+  .note {
+    margin: 9px 0 0;
+    padding: 7px 0 7px 10px;
+    border-left: 3px solid var(--orange);
+    color: #e9cd8a;
+    font-size: 11.6px;
+    line-height: 1.65;
+  }
+  .note.blue { border-left-color: var(--blue); color: #b9d7f7; }
+  .note.green { border-left-color: var(--green); color: #b8ecc8; }
+  code {
+    font-family: var(--mono);
+    font-size: .92em;
+    color: #d9f3e2;
+    background: rgba(74,222,128,.08);
+    border: 1px solid rgba(74,222,128,.10);
+    padding: 0 3px;
+    border-radius: 4px;
+  }
+  .footer {
+    padding: 0 28px 15px;
+    color: #5f7482;
+    font-size: 10.5px;
+    line-height: 1.6;
+  }
+  .kbd {
+    font-family: var(--mono);
+    font-size: 10px;
+    border: 1px solid rgba(255,255,255,.14);
+    border-bottom-width: 2px;
+    border-radius: 5px;
+    padding: 1px 5px;
+    color: #b9c9d4;
+    background: rgba(255,255,255,.03);
+  }
+  @media (max-width: 1040px) {
+    main { grid-template-columns: 1fr; }
+    aside { max-height: none; overflow: visible; }
+    .stage { min-height: 62vh; }
+  }
+  @media (max-width: 560px) {
+    header { padding: 18px 16px 6px; }
+    main { padding: 10px 14px 14px; }
+    .footer { padding: 0 16px 12px; }
+    input[type="range"] { width: 92px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="eyebrow">PURE PURSUIT / 前端讲解</div>
+  <h1>车在路径上的位置，是怎么算出来的？</h1>
+  <p>投影 → 弧长 <code>s_proj</code> → 前视点 <code>C</code> → 速度矢量。顺便看清 <code>lateral_err</code> 为什么只剩“偏了多少”，没有“偏左还是偏右”。</p>
+</header>
+
+<main>
+  <section class="stage" id="stage">
+    <canvas id="scene"></canvas>
+    <div class="hud">
+      <div class="chip">s_proj <b id="hudS">—</b></div>
+      <div class="chip">lateral <b id="hudLat">—</b></div>
+      <div class="chip">Ld <b id="hudLd">—</b></div>
+      <div class="chip">dist_goal <b id="hudDist">—</b></div>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:#4ade80"></i>路径</span>
+      <span><i class="dot" style="background:#fbbf24"></i>投影点 Q</span>
+      <span><i class="dot" style="background:#60a5fa"></i>前视点 C</span>
+      <span><i class="dot" style="background:#e7f0f5"></i>车</span>
+    </div>
+  </section>
+
+  <aside>
+    <div class="card">
+      <h2><span class="num">1</span> 投影：找到车在折线上的位置</h2>
+      <p>对每一段 <code>a → b</code> 做点到线段投影，把参数 <code>t</code> 夹在 <code>[0, 1]</code>，得到投影点 <code>Q</code> 和横向距离 <code>d</code>。取最近的一段。</p>
+      <div class="formula">t = clamp(((p − a)·(b − a)) / |b − a|², 0, 1)
+Q = a + t · (b − a)
+d = |p − Q|        <span class="o">// 无符号</span></div>
+      <p><code>s_proj</code> 不是“第几个点”，而是从起点沿折线走到 <code>Q</code> 的<span style="color:#86efac">弧长</span>。所以路径点稀疏不会因为离散点间距而跳；但交叉或近邻段仍可能切换最近段，<code>s_proj</code> 仍可能跳变。</p>
+    </div>
+
+    <div class="card">
+      <h2><span class="num">2</span> 前视：沿弧长往前取 Ld</h2>
+      <p>从 <code>s_proj</code> 往前 <code>Ld</code>，得到前视点 <code>C</code>。如果超出终点，就夹到 <code>s_total</code>。</p>
+      <div class="formula">Ld = clamp(k · |v|, Ld_min, Ld_max)
+s* = min(s_proj + Ld, s_total)
+C  = interpolate(path, s*)</div>
+      <p>先在 odom 世界系算 <code>C − p</code> 方向，发帧前按 <code>delta</code> 旋转到底盘系；<code>msg.z = 0</code>，不主动给角速度。全向底盘直接平移，车头不一定跟着转。</p>
+      <div class="note blue">前端里的 <code>Ld</code> 可以单独拖，方便看“前瞻越大、切角越多”。真实 C++ 默认 <code>Ld = clamp(1.0·|v|, 0.3, 0.9)</code>。</div>
+    </div>
+
+    <div class="card">
+      <h2><span class="num">3</span> 横向误差：代码里为什么没有正负</h2>
+      <p><code>Command.lateral_err</code> 拿到的就是上面的 <code>d = |p − Q|</code>，非负；车在路径上时为 0。它只知道“偏了 0.35 m”，不知道“偏左还是偏右”。</p>
+      <label class="switch"><input type="checkbox" id="signedToggle"> 显示有符号横向误差（仅讲解）</label>
+      <div class="note green" id="signedNote">无符号：0.35 m。方向由前视点 C 的几何关系隐式修正；代码里没有显式左右反馈。</div>
+      <div class="formula">// PurePursuit.cpp
+la.lateral_err = lateral;        <span class="o">// 无符号</span>
+
+// Gps_node.cpp
+if (cmd.lateral_err &gt; 0.35f) {  <span class="o">// 只降速</span>
+  cmd.msg.x *= 0.3f;
+  cmd.msg.y *= 0.3f;
+}</div>
+    </div>
+
+    <div class="card">
+      <h2><span class="num">4</span> 你可以试</h2>
+      <p>拖动画面里的车，观察 <code>Q</code>、<code>s_proj</code>、<code>lateral</code> 怎么变；按播放让车沿路径走，比较不同 <code>Ld</code> 的切角。</p>
+      <p style="color:#8ba0ae">按 <span class="kbd">空格</span> 播放/暂停，<span class="kbd">R</span> 重置。播放是几何演示，不是 C++ 测试的完整仿真：速度恒定、Ld 独立可调。</p>
+    </div>
+  </aside>
+</main>
+
+<div class="controls" style="padding:0 24px 0">
+  <button class="primary" id="playBtn">播放</button>
+  <button id="resetBtn">重置</button>
+  <div class="ctrl"><span>Ld</span><input type="range" id="ldRange" min="0.15" max="0.90" step="0.01" value="0.45"><b id="ldVal" style="color:#e7f0f5;font-variant-numeric:tabular-nums">0.45 m</b></div>
+  <div class="ctrl"><span>v</span><input type="range" id="vRange" min="0.10" max="0.50" step="0.01" value="0.26"><b id="vVal" style="color:#e7f0f5;font-variant-numeric:tabular-nums">0.26 m/s</b></div>
+  <span class="ctrl" style="margin-left:auto;color:#5f7482">拖动画面可移动车 · 前端仅讲解，不是实车控制</span>
+</div>
+
+<div class="footer">
+  对应代码：<code>src/gps/src/Nav/PurePursuit.cpp</code> 的 <code>findLookahead()</code> / <code>compute()</code>；
+  <code>src/gps/src/Gps_node.cpp</code> 的 <code>lateral_err &gt; 0.35</code> 降速保护。
+  有符号横向误差是本页为了讲解额外画的，<code>Command</code> 里没有这个字段。
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  const canvas = document.getElementById("scene");
+  const ctx = canvas.getContext("2d");
+  const stage = document.getElementById("stage");
+
+  const path = [
+    { x: 0.00, y: 0.00 },
+    { x: 0.00, y: 1.20 },
+    { x: 1.20, y: 1.60 },
+    { x: 2.40, y: 1.60 }
+  ];
+
+  const segs = [];
+  let sTotal = 0;
+  for (let i = 0; i < path.length - 1; i++) {
+    const a = path[i], b = path[i + 1];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    segs.push({
+      a, b, len,
+      dx: b.x - a.x,
+      dy: b.y - a.y,
+      start: sTotal
+    });
+    sTotal += len;
+  }
+
+  const INITIAL = { x: 0.36, y: 0.28 };
+  const state = {
+    robot: { ...INITIAL },
+    Ld: 0.45,
+    speed: 0.26,
+    playing: false,
+    dragging: false,
+    reached: false,
+    signed: false
+  };
+
+  const world = { minX: -0.28, maxX: 2.68, minY: -0.26, maxY: 1.86 };
+  let W = 0, H = 0, scale = 1, offX = 0, offY = 0;
+
+  const $ = (id) => document.getElementById(id);
+  const hudS = $("hudS"), hudLat = $("hudLat"), hudLd = $("hudLd"), hudDist = $("hudDist");
+  const playBtn = $("playBtn"), resetBtn = $("resetBtn");
+  const ldRange = $("ldRange"), vRange = $("vRange");
+  const ldVal = $("ldVal"), vVal = $("vVal");
+  const signedToggle = $("signedToggle"), signedNote = $("signedNote");
+
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const fmt = (v, n = 2) => Number(v).toFixed(n);
+
+  function computeView() {
+    const pad = Math.min(64, Math.max(34, Math.min(W, H) * 0.07));
+    const rx = world.maxX - world.minX;
+    const ry = world.maxY - world.minY;
+    scale = Math.min((W - pad * 2) / rx, (H - pad * 2) / ry);
+    offX = (W - rx * scale) / 2;
+    offY = (H - ry * scale) / 2;
+  }
+
+  const X = (x) => offX + (x - world.minX) * scale;
+  const Y = (y) => H - offY - (y - world.minY) * scale;
+
+  function resize() {
+    const rect = stage.getBoundingClientRect();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    W = Math.max(320, rect.width);
+    H = Math.max(320, rect.height);
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    computeView();
+  }
+
+  function project(p) {
+    let best = null;
+    for (let i = 0; i < segs.length; i++) {
+      const s = segs[i];
+      const l2 = s.dx * s.dx + s.dy * s.dy;
+      let t = 0;
+      if (l2 > 1e-12) {
+        t = clamp(((p.x - s.a.x) * s.dx + (p.y - s.a.y) * s.dy) / l2, 0, 1);
+      }
+      const q = { x: s.a.x + t * s.dx, y: s.a.y + t * s.dy };
+      const d = Math.hypot(p.x - q.x, p.y - q.y);
+      if (!best || d < best.d) {
+        const cross = s.dx * (p.y - s.a.y) - s.dy * (p.x - s.a.x);
+        best = {
+          d, q, t, i,
+          s: s.start + t * s.len,
+          len: s.len,
+          cross,
+          ux: s.dx / (s.len || 1),
+          uy: s.dy / (s.len || 1)
+        };
+      }
+    }
+    return best;
+  }
+
+  function pointAt(s) {
+    s = clamp(s, 0, sTotal);
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      if (s <= seg.start + seg.len || i === segs.length - 1) {
+        const t = seg.len > 1e-9 ? (s - seg.start) / seg.len : 0;
+        return {
+          x: seg.a.x + (seg.b.x - seg.a.x) * clamp(t, 0, 1),
+          y: seg.a.y + (seg.b.y - seg.a.y) * clamp(t, 0, 1)
+        };
+      }
+    }
+    return { ...path[path.length - 1] };
+  }
+
+  function pointsBetween(s0, s1) {
+    s0 = clamp(Math.min(s0, s1), 0, sTotal);
+    s1 = clamp(Math.max(s0, s1), 0, sTotal);
+    const out = [];
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      const a = seg.start;
+      const b = seg.start + seg.len;
+      if (b < s0 || a > s1) continue;
+      const lo = Math.max(a, s0);
+      const hi = Math.min(b, s1);
+      if (hi < lo) continue;
+      if (out.length === 0) out.push(pointAt(lo));
+      out.push(pointAt(hi));
+    }
+    return out.length ? out : [pointAt(s0)];
+  }
+
+  function line(points, color, width, alpha = 1, dash = null) {
+    if (!points || points.length < 2) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    if (dash) ctx.setLineDash(dash); else ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(X(points[0].x), Y(points[0].y));
+    for (let i = 1; i < points.length; i++) ctx.lineTo(X(points[i].x), Y(points[i].y));
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function dot(p, r, fill, stroke = null, glow = 0) {
+    const sx = X(p.x), sy = Y(p.y);
+    ctx.save();
+    if (glow) {
+      ctx.shadowBlur = glow;
+      ctx.shadowColor = fill;
+    }
+    ctx.beginPath();
+    ctx.arc(sx, sy, r, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    if (stroke) {
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = stroke;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function pill(text, sx, sy, color = "#e7f0f5", border = "rgba(255,255,255,.12)") {
+    ctx.save();
+    ctx.font = '600 10.5px "Noto Sans CJK SC", "Noto Sans SC", sans-serif';
+    const w = ctx.measureText(text).width;
+    const x = clamp(sx - w / 2 - 7, 6, W - w - 20);
+    const y = clamp(sy - 9, 6, H - 24);
+    const h = 18;
+    const r = 9;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w + 14, y, x + w + 14, y + h, r);
+    ctx.arcTo(x + w + 14, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w + 14, y, r);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(8, 14, 20, .88)";
+    ctx.fill();
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, x + (w + 14) / 2, y + h / 2 + .5);
+    ctx.restore();
+  }
+
+  function arrow(from, to, color, width = 2) {
+    const ax = X(from.x), ay = Y(from.y);
+    const bx = X(to.x), by = Y(to.y);
+    const ang = Math.atan2(by - ay, bx - ax);
+    const head = 10;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(bx, by);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(bx, by);
+    ctx.lineTo(bx - head * Math.cos(ang - 0.42), by - head * Math.sin(ang - 0.42));
+    ctx.lineTo(bx - head * Math.cos(ang + 0.42), by - head * Math.sin(ang + 0.42));
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawGrid() {
+    ctx.save();
+    ctx.strokeStyle = "rgba(255,255,255,.055)";
+    ctx.fillStyle = "rgba(139,160,174,.55)";
+    ctx.lineWidth = 1;
+    ctx.font = '9px "JetBrains Mono", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+
+    for (let x = 0; x <= 2.5 + 1e-6; x += 0.5) {
+      const sx = X(x);
+      ctx.beginPath();
+      ctx.moveTo(sx, Y(world.maxY));
+      ctx.lineTo(sx, Y(world.minY));
+      ctx.stroke();
+      if (x > 0 && x % 1 === 0) ctx.fillText(`${x.toFixed(0)} m`, sx, Y(0) + 7);
+    }
+
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (let y = 0; y <= 1.5 + 1e-6; y += 0.5) {
+      const sy = Y(y);
+      ctx.beginPath();
+      ctx.moveTo(X(world.minX), sy);
+      ctx.lineTo(X(world.maxX), sy);
+      ctx.stroke();
+      if (y > 0 && y % 1 === 0) ctx.fillText(`${y.toFixed(0)} m`, X(0) - 8, sy);
+    }
+    ctx.restore();
+  }
+
+  function draw() {
+    if (!W || !H) resize();
+    ctx.clearRect(0, 0, W, H);
+    drawGrid();
+
+    const proj = project(state.robot);
+    const sStar = Math.min(proj.s + state.Ld, sTotal);
+    const C = pointAt(sStar);
+    const goal = path[path.length - 1];
+    const distGoal = Math.hypot(state.robot.x - goal.x, state.robot.y - goal.y);
+    const dx = C.x - state.robot.x;
+    const dy = C.y - state.robot.y;
+    const L = Math.hypot(dx, dy);
+    const ux = L > 1e-6 ? dx / L : 0;
+    const uy = L > 1e-6 ? dy / L : 0;
+
+    // 路径光晕 + 主线
+    line(path, "rgba(74,222,128,.10)", 16, 1);
+    line(path, "#4ade80", 3.5, 0.9);
+
+    // 起点 → Q（弧长 s_proj）
+    line(pointsBetween(0, proj.s), "#4ade80", 8, 0.30);
+    // Q → C（前视 Ld）
+    line(pointsBetween(proj.s, sStar), "#60a5fa", 8, 0.34);
+
+    // 车 → Q 的横向误差
+    ctx.save();
+    ctx.strokeStyle = "#fbbf24";
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([5, 6]);
+    ctx.beginPath();
+    ctx.moveTo(X(state.robot.x), Y(state.robot.y));
+    ctx.lineTo(X(proj.q.x), Y(proj.q.y));
+    ctx.stroke();
+    ctx.restore();
+
+    // 车 → C 的速度矢量
+    if (L > 1e-6) arrow(state.robot, C, "#60a5fa", 2.2);
+
+    // 路径顶点
+    for (const p of path) {
+      dot(p, 3.2, "#0b1117", "rgba(74,222,128,.9)", 0);
+    }
+
+    // Q / C
+    dot(proj.q, 6, "#fbbf24", "#0b1117", 12);
+    dot(C, 6, "#60a5fa", "#0b1117", 12);
+
+    // 车
+    dot(state.robot, 11, "rgba(74,222,128,.22)", null, 18);
+    dot(state.robot, 7, "#4ade80", "#0b1117", 12);
+
+    // 车头参考线（PP 不控制它）
+    ctx.save();
+    ctx.strokeStyle = "rgba(231,240,245,.55)";
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([2, 3]);
+    ctx.beginPath();
+    ctx.moveTo(X(state.robot.x), Y(state.robot.y));
+    ctx.lineTo(X(state.robot.x + 0.18), Y(state.robot.y));
+    ctx.stroke();
+    ctx.restore();
+
+    // 标签
+    const midLat = { x: (state.robot.x + proj.q.x) / 2, y: (state.robot.y + proj.q.y) / 2 };
+    const onPath = proj.d < 0.005;
+    const atEndpoint = proj.t <= 1e-4 || proj.t >= 1 - 1e-4;
+    const signedDist = proj.cross / (proj.len || 1);
+    const sideKnown = !onPath && Math.abs(signedDist) > 1e-4;
+    const signed = signedDist >= 0 ? 1 : -1;
+    const side = signed > 0 ? "左侧" : "右侧";
+    let latText;
+    if (onPath) {
+      latText = `${fmt(proj.d)} m（≈0，接近路径）`;
+    } else if (state.signed && !sideKnown) {
+      latText = `${fmt(proj.d)} m（共线/延长线，左右不明确）`;
+    } else if (state.signed) {
+      latText = `${signed > 0 ? "+" : "−"}${fmt(proj.d)} m（${side}${atEndpoint ? "，端点附近" : ""}）`;
+    } else {
+      latText = `${fmt(proj.d)} m（无符号）`;
+    }
+    const signedColor = state.signed && sideKnown;
+    pill(latText, X(midLat.x), Y(midLat.y) - 14,
+         signedColor ? (signed > 0 ? "#86efac" : "#fca5a5") : "#fcd34d",
+         signedColor ? (signed > 0 ? "rgba(74,222,128,.35)" : "rgba(248,113,113,.35)") : "rgba(251,191,36,.30)");
+
+    pill(`s_proj = ${fmt(proj.s)} m`, X(proj.q.x), Y(proj.q.y) + 26, "#86efac", "rgba(74,222,128,.25)");
+    pill(`s* = ${fmt(sStar)} m`, X(C.x), Y(C.y) - 20, "#93c5fd", "rgba(96,165,250,.30)");
+    if (L > 1e-6) {
+      const mx = state.robot.x + dx * 0.55;
+      const my = state.robot.y + dy * 0.55;
+      pill(`v → C（${fmt(state.speed)} m/s）`, X(mx), Y(my) - 12, "#93c5fd", "rgba(96,165,250,.25)");
+    }
+
+    // 起点/终点
+    ctx.save();
+    ctx.font = '600 10px "Noto Sans CJK SC", sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.fillStyle = "rgba(139,160,174,.85)";
+    ctx.textAlign = "right";
+    ctx.fillText("起点", X(path[0].x) - 20, Y(path[0].y) - 8);
+    ctx.textAlign = "center";
+    ctx.fillText("终点", X(goal.x), Y(goal.y) - 12);
+    ctx.restore();
+
+    // HUD
+    hudS.textContent = `${fmt(proj.s)} m`;
+    hudLat.textContent = (state.signed && sideKnown)
+      ? `${signed > 0 ? "+" : "−"}${fmt(proj.d)} m`
+      : `${fmt(proj.d)} m`;
+    hudLd.textContent = `${fmt(state.Ld)} m`;
+    hudDist.textContent = `${fmt(distGoal)} m`;
+
+    if (onPath) {
+      signedNote.textContent = `车接近路径（${fmt(proj.d)} m，显示为 ≈0），左右没有意义；代码里的 lateral_err 也约为 0，不一定严格为 0。`;
+    } else if (state.signed && !sideKnown) {
+      signedNote.textContent = `投影在共线/延长线上（t=${fmt(proj.t, 3)}），叉积约为 0，无法判断左右；代码里本来也只有无符号距离。`;
+    } else if (state.signed) {
+      signedNote.textContent = `有符号：${signed > 0 ? "+" : "−"}${fmt(proj.d)} m，车在路径${side}${atEndpoint ? "（端点附近，方向按当前段算）" : ""}。注意：Command 里没有这个符号，这里只是讲解。`;
+    } else {
+      signedNote.textContent = `无符号：${fmt(proj.d)} m。方向由前视点 C 的几何关系隐式修正；代码里没有显式左右反馈。`;
+    }
+  }
+
+  function step(dt) {
+    const proj = project(state.robot);
+    const C = pointAt(Math.min(proj.s + state.Ld, sTotal));
+    const dx = C.x - state.robot.x;
+    const dy = C.y - state.robot.y;
+    const L = Math.hypot(dx, dy);
+    if (L > 1e-6) {
+      state.robot.x += (dx / L) * state.speed * dt;
+      state.robot.y += (dy / L) * state.speed * dt;
+    }
+    const goal = path[path.length - 1];
+    if (Math.hypot(state.robot.x - goal.x, state.robot.y - goal.y) < 0.055) {
+      state.playing = false;
+      state.reached = true;
+      updatePlayButton();
+    }
+  }
+
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+    last = now;
+    if (state.playing && !state.dragging) step(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  function updatePlayButton() {
+    playBtn.textContent = state.reached ? "已到达 · 重播" : (state.playing ? "暂停" : "播放");
+  }
+
+  function reset() {
+    state.robot = { ...INITIAL };
+    state.playing = false;
+    state.reached = false;
+    state.dragging = false;
+    updatePlayButton();
+    draw();
+  }
+
+  function setRobotFromEvent(ev) {
+    const rect = canvas.getBoundingClientRect();
+    const px = ev.clientX - rect.left;
+    const py = ev.clientY - rect.top;
+    const x = (px - offX) / scale + world.minX;
+    const y = (H - offY - py) / scale + world.minY;
+    state.robot.x = clamp(x, world.minX + 0.08, world.maxX - 0.08);
+    state.robot.y = clamp(y, world.minY + 0.08, world.maxY - 0.08);
+    state.reached = false;
+    state.playing = false;
+    updatePlayButton();
+    draw();
+  }
+
+  canvas.addEventListener("pointerdown", (ev) => {
+    state.dragging = true;
+    state.playing = false;
+    updatePlayButton();
+    canvas.setPointerCapture(ev.pointerId);
+  });
+  canvas.addEventListener("pointermove", (ev) => {
+    if (state.dragging) setRobotFromEvent(ev);
+  });
+  canvas.addEventListener("pointerup", (ev) => {
+    state.dragging = false;
+    try { canvas.releasePointerCapture(ev.pointerId); } catch (_) {}
+  });
+  canvas.addEventListener("pointercancel", () => { state.dragging = false; });
+
+  playBtn.addEventListener("click", () => {
+    if (state.reached) reset();
+    state.playing = !state.playing;
+    updatePlayButton();
+  });
+  resetBtn.addEventListener("click", reset);
+
+  ldRange.addEventListener("input", () => {
+    state.Ld = Number(ldRange.value);
+    ldVal.textContent = `${fmt(state.Ld)} m`;
+    draw();
+  });
+  vRange.addEventListener("input", () => {
+    state.speed = Number(vRange.value);
+    vVal.textContent = `${fmt(state.speed)} m/s`;
+    draw();
+  });
+  signedToggle.addEventListener("change", () => {
+    state.signed = signedToggle.checked;
+    draw();
+  });
+
+  document.addEventListener("keydown", (ev) => {
+    const tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : "";
+    if (tag === "input" || tag === "button" || tag === "select" || tag === "textarea" || (ev.target && ev.target.isContentEditable)) return;
+    if (ev.code === "Space") {
+      ev.preventDefault();
+      if (state.reached) reset();
+      state.playing = !state.playing;
+      updatePlayButton();
+    } else if (ev.key === "r" || ev.key === "R") {
+      reset();
+    }
+  });
+
+  window.addEventListener("resize", () => { resize(); draw(); });
+  if (window.ResizeObserver) {
+    new ResizeObserver(() => { resize(); draw(); }).observe(stage);
+  }
+
+  const params = new URLSearchParams(location.search);
+  if (params.get("signed") === "1") {
+    state.signed = true;
+    signedToggle.checked = true;
+  }
+  resize();
+  updatePlayButton();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

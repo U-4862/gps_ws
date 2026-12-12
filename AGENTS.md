@@ -5,12 +5,22 @@ This file provides guidance to Codex (claude.ai/code) when working with code in 
 
 ***不要修改我的Gps_node.cpp!!!!!!!!! ***
 
+> 2026-12-12 更新：上一条历史警告已被下方“修改边界”取代，按下方执行。
+
+## 修改边界（2026-12-12 用户确认）
+
+- **实现改动只允许写 `src/gps/src/Gps_node.cpp`（大写 `G`）**；旧 `src/gps/src/gps_node.cpp`（小写 `g`）只读参考，不改。
+- 需要复用的旧逻辑（`TimedVelocityAction`、`MoveToLocation`、`GrabKFS`、`AvoidKFS` 等）先在旧文件里读懂，再在 `Gps_node.cpp` 里重写。
+- 不要为了接线去改旧 `gps_node.cpp` 或 `src/gps/tree.xml`；行为树/时间状态机在 `Gps_node.cpp` 内实现。如果确实必须动这些文件，先停下来向用户确认，不得擅自修改。
+- 本规则优先于其它文档里的实现建议。
+
 
 # explain
 使用中文解释
 
-任何我提出的想法先按第一性原理给我判断，再查找best practice
-user memory means 
+任何我提出的想法先按第一性原理给我判断，再查找best practice，动手之前注意CI/CD 要求 保证项目的可维护程度
+
+用户可能会更换多个AGENT CoWorker 软件，动手前默认询问并查询现有的multi agent 环境
 
 ## 相关工作空间
 

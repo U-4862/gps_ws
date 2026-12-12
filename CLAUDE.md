@@ -2,17 +2,19 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-
 ***不要修改我的Gps_node.cpp!!!!!!!!! ***
 
-# assertoion ::  测试用 v 设为 0.26m/s 放弃验证跳到较快速度跑路径 要提醒我/tmp/文件才能判断车体走的怎么样
+# assertion ::  测试用 v 设为 0.26m/s 放弃验证跳到较快速度跑路径 要提醒我/tmp/文件才能判断车体走的怎么样
 
 
 # explain
 使用中文解释
 
-任何我提出的想法先按第一性原理给我判断，再查找best practice
-user memory means 
+任何我提出的想法先按第一性原理给我判断，再查找best practice，动手之前注意CI/CD 要求 保证项目的可维护程度
+
+
+
+
 
 ## 相关工作空间
 

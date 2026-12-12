@@ -39,3 +39,5 @@ src/vision/models/2026_older_kfs/
 scripts/git-graph/data.json
 scripts/git-graph/git-graph.html
 
+# nav2
+src/gps/include/ThirdParty

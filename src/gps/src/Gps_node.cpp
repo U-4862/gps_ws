@@ -19,13 +19,23 @@ inline const std::vector<Location> tst_path_1 {
                         {1.5f ,0.8f}
 };
 
+inline const std::vector<Location> tst_path_2 {
+    {1.5f ,0.8f},
+    {1.0f ,0.4f},
+        {1.0f ,0.65f},
+            {0.0f ,0.6f},
+                {0.0f ,0.7f},
+                    {1.0f ,0.8f},
+                        {1.5f ,0.8f}
+};
+
 using chassis_protocol::Frame;
 using chassis_protocol::kRadarFrameLen;
 
 SerialChassis serial_tst_chassis_1("/dev/ttyUSB0" , 115200);
 PurePursuit pp;
 
-bool path_test_1(const PurePursuit::State & current_state)
+bool path_test(const PurePursuit::State & current_state , std::vector<Location> path)
 {
     Command cmd{};
     cmd = pp.compute(current_state,tst_path_1,0.15);
@@ -45,6 +55,10 @@ bool path_test_1(const PurePursuit::State & current_state)
     return false;  
 }
 
+
+
+
+
 int main(int argc, char** argv)
 {
     rclcpp::init(argc, argv);
@@ -55,16 +69,18 @@ int main(int argc, char** argv)
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
 
-    while (rclcpp::ok()) {
+    while (rclcpp::ok())    {
         if (std::chrono::steady_clock::now() > deadline) break;
-        exec.spin_some(std::chrono::milliseconds(2));      // ★ 让回调跑
+        exec.spin_some(std::chrono::milliseconds(2)); // ★ 让回调跑
 
         const auto snap = sensor->lastFrame();
-        if (!snap) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
+        if (!snap)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            continue;
+        }
 
         const int64_t age_ms = (sensor->now().nanoseconds() - snap->pose_stamp_ns) / 1'000'000;
-        
-        
 
         if (age_ms > 200) {                                 // 看门狗
             serial_tst_chassis_1.emergency_stop();
@@ -77,7 +93,7 @@ int main(int argc, char** argv)
         s.y     = static_cast<float>(snap->pose.y);
         s.theta = static_cast<float>(sensor->currentYaw());
 
-        if (path_test_1(s)) break;                          // 到达
+        if (path_test(s , tst_path_1)) break;                          // 到达
         std::this_thread::sleep_for(std::chrono::milliseconds(50));   // 20 Hz
     }
 
