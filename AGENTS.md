@@ -4,15 +4,29 @@ This file provides guidance to Codex (claude.ai/code) when working with code in 
 
 
 
-## 修改边界（2026-12-12 用户确认）
+## 修改边界（2026-12-13 语义收敛）
 
+***不要修改我的Gps_node.cpp!!!!!!!!! *** ← 说的是**小写**那个旧文件
 
-***不要修改我的Gps_node.cpp!!!!!!!!! ***
-- **实现改动不允许写 `src/gps/src/Gps_node.cpp`（大写 `G`）**；旧 `src/gps/src/gps_node.cpp`（小写 `g`）只读参考，不改。
-- 需要复用的旧逻辑（`TimedVelocityAction`、`MoveToLocation`、`GrabKFS`、`AvoidKFS` 等）先在旧文件里读懂，
-- 再给方案
-- 不要为了接线去改旧 `gps_node.cpp` 或 `src/gps/tree.xml`；行为树/时间状态机在 `Gps_node.cpp` 内实现。如果确实必须动这些文件，先停下来向用户确认，不得擅自修改。
+**一句话分工**：实现只写 `src/gps/src/Gps_node.cpp`（大写 `G`）；`src/gps/src/gps_node.cpp`（小写 `g`）
+与 `src/gps/tree.xml` 是**只读参考，且已不在编译链里**。
+
+- **唯一实现文件**：`src/gps/src/Gps_node.cpp`。行为树 / 时间状态机 / 路径逻辑都在这里写。
+- **只读参考**：`src/gps/src/gps_node.cpp`（小写）、`src/gps/tree.xml`。
+  按用户 2026-12-13 的指示「完全放弃」，两者**已从 `src/gps/CMakeLists.txt` 移出编译链**：
+  文件保留在磁盘上仅供查阅，不参与构建、不参与 install。
+  - 连带事实：本包**唯一可执行目标 = `gps_pp_test`**（`ros2 run gps gps_pp_test`）。
+  - 连带事实：`find_package(behaviortree_cpp)` / `ament_index_cpp` 随旧目标停用（CMakeLists 里是注释状态）。
+- **复用旧逻辑**（`TimedVelocityAction`、`MoveToLocation`、`GrabKFS`、`AvoidKFS` 等）：先在旧文件里读懂，
+  再在 `Gps_node.cpp` 里重写；**不改旧文件**。
+- **要复活旧节点**：先经用户确认，并补回 `add_executable(gps_node …)` / `ament_target_dependencies` /
+  `target_link_libraries` / `install(TARGETS)`，以及那两个 `find_package`。
+- **改构建（CMakeLists）、引依赖**：先出 diff 征得同意。
 - 本规则优先于其它文档里的实现建议。
+
+> 历史坑（因此才把旧节点踢出编译链）：旧 `gps_node` 目标的源列表缺 `src/Chassis/SerialChassis.cpp`，
+> 整包构建在它那里链接失败 → `colcon` 的 install 阶段永不执行 → `install/` 里的 `gps_pp_test`
+> 长期是旧二进制（2026-12-13 实测停在 12-05 21:13），跑测时静默使用旧代码。
 
 
 # explain
@@ -23,6 +37,72 @@ This file provides guidance to Codex (claude.ai/code) when working with code in 
 用户可能会更换多个AGENT CoWorker 软件，动手前默认询问并查询现有的multi agent 环境
 
 注意/tmp/ 中的真实数据 在/home/w/projects/projects/tmp_data 复制一份
+
+## 实测数据保留（2026-12-13 用户要求）
+
+每次真机实测**必须原始保留**下面两类，缺一不算完成：
+
+1. **雷达原始数据**
+   - `/livox/lidar`（点云）+ `/livox/imu` 必须进 bag：
+     `scripts/gps-test-bag.sh --topics /livox/lidar,/livox/imu,/Odometry,/odom_map,/tf,/tf_static`
+     （`gps-test-bag.sh` 的 `DEFAULT_TOPICS` 已包含这两条，改过别删）
+   - 建图任务另存 PCD：跑完显式调 `/map_save` 服务（**Ctrl-C 不会保存地图**，
+     见本文「先验地图保存」一节）
+2. **起始信息**
+   - 起点坐标（场地系）、车身摆放朝向、ψ 取值与注入的环境变量
+     （`GPS_FRAME_DELTA_DEG` / `GPS_FRAME_DELTA_FROM_YAW`）
+   - LIO 上电时刻与首个 odom 样本值（用来证明锚点就是摆放点）
+   - 与该轮 bag 同目录落一份 `run.json`，字段名固定，便于后续脚本直接读
+
+**落盘位置**：`/home/w/projects/projects/tmp_data/gps_runs/<YYYYMMDD>_<用途>/`
+——`/tmp` 只作中转，收尾必须复制过去并逐文件核字节数；复制完源文件才可清理。
+
+**收尾动作**：跑完必须主动提醒用户「`/tmp` 下的轨迹/雷达数据要不要存」，并给出
+该轮数据的具体路径；未落盘不得下「走线好不好」的结论。
+
+**怎么验这条规则生效**：见 `docs/data-retention.md`（V0 静态 → V1 无硬件回归 → V2 真机 → V3 归档，逐层判据 + 验收记录表）。
+
+### live 跑测的录制断言（2026-12-13）
+
+`scripts/live-run.sh --archive`（= `scripts/tst33 --live --archive`）的语义是**跑成必留证**，
+但"留证"有前置条件。判定时必须先看退出码，再断言记录：
+
+**分支 A —— 门禁全过（退出码 0 或 1）时，下列每一项缺一不可：**
+
+| # | 必须存在 | 判据 |
+| --- | --- | --- |
+| A1 | `test-reports/tst3-live-<stamp>/bag/metadata.yaml` + `*.db3` | bag 可回放（`ros2 bag info` 不报错） |
+| A2 | 同目录 `bag-info.txt` | `Messages:` 总数 > 0 |
+| A3 | bag 内 `/livox/lidar` | 条数 **> 0**（雷达原始点云，事后复算的唯一依据） |
+| A4 | bag 内 `/livox/imu`、`/Odometry` | 条数各 > 0 |
+| A5 | 同目录 `run.json` | 含 `start_field_xy`、`expect_start_odom`、`speed_mps`、`timeout_s` |
+| A6 | `frames.csv`（`test-gpsnode.sh` 产物） | 帧数 > 0，帧率 20 Hz 量级 |
+| A7 | 加 `--archive` 时：`tmp_data/gps_runs/<stamp>_live/manifest.txt` | 末行 `verdict: PASS`，且 `source_files == dest_files` |
+
+**分支 B —— 门禁未过（退出码 3）时：**
+
+- 产物目录**允许为空**，此时**不得**声称"跑过一轮"或"数据已留"
+- 也不得引用该目录下的任何指标（没有指标）
+- 空目录本身就是证据：说明一帧未发
+
+**已知边界（不是遗漏，写清楚免得误判）：**
+
+1. `run.json` 的 `env.GPS_FRAME_DELTA_*` 默认是**空串** —— ψ 由 `test-gpsnode.sh` 在自己进程里
+   export，父进程拿不到；要留 ψ 必须在跑测前显式 `export GPS_FRAME_DELTA_DEG=…`
+2. 实车不产 `cmd.csv` / `ack.csv`（那是 `scripts/imu3-probe.py` 的产物）；实车"发了什么"只能由 `frames.csv` 证明
+3. bag 话题列表里仍列 `/odom_map`（已无发布者，录 0 条属预期）——不要据此判"链路断了"
+
+**一条命令自检：**
+
+```bash
+D=$(ls -dt test-reports/tst3-live-* | head -1)
+echo "退出码看终端；下面三项决定 A 还是 B"
+ls "$D/bag/metadata.yaml" 2>/dev/null && grep -E "^Messages:|livox/lidar" "$D/bag-info.txt"
+ls "$D/run.json" 2>/dev/null
+```
+
+
+**脚本索引**：`scripts/` 下 22 个脚本按用途归口见 `docs/scripts-inventory.md`（§1「我要干什么 → 用这个」是唯一入口，别按文件名猜）。
 
 ## 相关工作空间
 
@@ -51,16 +131,11 @@ colcon build --packages-select gps
 # 运行 SLAM 回环检测 (需先启动 livox 驱动和 FAST_LIO)
 ros2 launch slam_bridge slam_bringup.launch.py
 
-# 运行 gps 运动节点 (默认使用 slam 修正后的 /odom_corrected)
-ros2 run gps gps_node --ros-args \
-  -p motion_port:=/dev/ttyUSB0 \
-  -p imu_topic:=/livox/imu \
-  -p tick_period_ms:=50
+# 运行（本包唯一可执行目标；旧 gps_node 已移出编译链，见「修改边界」）
+ros2 run gps gps_pp_test
 
-# 如需降级使用原始 FAST_LIO /Odometry (无回环修正)
-ros2 run gps gps_node --ros-args \
-  -p odom_topic:=/Odometry \
-  -p motion_port:=/dev/ttyUSB0
+# 真车一键跑 tst_path_3（含前置 gate / 录包 / 判读 / 归档）
+scripts/run-tst3.sh --live --archive
 
 # 只做编译检查不完整构建
 colcon build --packages-select gps --cmake-args -DCMAKE_CXX_COMPILE_COMMANDS=ON
@@ -111,7 +186,8 @@ scripts/save-map.sh --dry-run   # 只看会存到哪
 
 ### 核心组件
 
-- **`gps_node.cpp`** — 主程序入口。初始化 ROS 节点、串口、`SensorNode`（Odometry+IMU），注册行为树节点，进入 `tickOnce()` 主循环
+- **`Gps_node.cpp`（大写）** — **唯一在用的主程序入口**。初始化 ROS 节点、串口、`Sensor`（Odometry+IMU），跑 Pure Pursuit 折线跟踪
+- **`gps_node.cpp`（小写）** — 旧行为树节点，**已移出编译链，只读参考**：初始化 ROS 节点、串口、`SensorNode`、注册行为树节点、`tickOnce()` 主循环（读它了解旧逻辑，但不要改它、也不要指望它被编译）
 - **`usart.hpp/usart.cpp`** — 串口封装库 (`SerialPort`)，提供 `writeExact()` 和 `readSome()` 两个核心接口，自带互斥锁线程安全
 - **`Map/map.h`** — 地图数据结构，包含通信协议枚举、`Location` 结构体和 `point_map` 点位地图（`Pose2D` 仅存历史，协议已弃用）
 - **`tree.xml`** — 行为树定义文件，运行时从包的 share 目录加载

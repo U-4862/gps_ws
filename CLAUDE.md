@@ -6,6 +6,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 # assertion ::  测试用 v 设为 0.26m/s 放弃验证跳到较快速度跑路径 要提醒我/tmp/文件才能判断车体走的怎么样
 
+# assertion :: 三源 ψ 复核（/livox/imu + 底盘 0xEF 帧 + /Odometry）必须同时满足：① 静止 5s 内 /Odometry 位移<2cm 且 yaw 漂移<0.5°，底盘 IMU |gyr_z|<0.5deg/s 且 acc 恰有一轴≈±1.0G；② 同窗三源都出数（A≥180Hz / B≥18Hz / C≥9Hz），B 校验失败率<1%；③ 两轴 jog 位移方向差=90°±3°；④ 每轴 jog 内 |Δyaw|<3° 且底盘 IMU ∫gyr_z<2°；⑤ 同一摆放三次 ψ 离散≤3°；⑥ 雷达 IMU 积分的机头朝向与 /Odometry yaw 差≤2°；⑦ 底盘 IMU 与雷达 IMU 对同一次转体同号。任一不满足即本次无效：不得改 ψ、不得旋路径，三源原始数据照常落盘后再下结论。详见 docs/psi-3src-assertion.md
+
+# assertion :: 编译链里只有 gps_pp_test（`ros2 pkg executables gps` 应当只列出它）。旧 src/gps_node.cpp（小写）与 tree.xml 只作只读参考、已从 CMakeLists 移除，既不编译也不 install；实现只写 Gps_node.cpp（大写）。旧产物 install/gps/lib/gps/gps_node 已改名 gps_node.STALE-20261205，`ros2 run gps gps_node` 应报找不到——若还能跑起来，说明 build/ 或 install/ 有残留，先查再动。
+
 
 # explain
 使用中文解释

@@ -5,7 +5,7 @@ gpsnode_sim.py —— Gps_node 的硬件在环替身（无硬件跑真二进制�
 做的事：
   1. 开一对 pty，把 slave 路径通过 GPS_FAKE_SERIAL 交给 LD_PRELOAD 垫片，
      于是写死 "/dev/ttyUSB0" 的二进制会真的打开这根 pty；
-  2. 以 50 Hz 往 /odom_map 发 Odometry，模拟车辆运动；
+  2. 以 50 Hz 往 /Odometry 发 Odometry，模拟车辆运动（与 Gps_node.cpp 订阅一致）；
   3. 从 pty master 收 30 字节帧，逐字节校验指令；
   4. 把指令按**源码里的换算常数**还原成速度，积分出"车实际会走到的位置"。
 
@@ -124,7 +124,7 @@ def main():
     ap.add_argument("--v-max", type=float, default=2.0, help="仿真限速，防跑飞")
     ap.add_argument("--relay-to", help="真机模式：把 pty 收到的字节原样转发到这块真串口")
     ap.add_argument("--no-odom", action="store_true",
-                    help="真机模式：不发 /odom_map（让真实的 FAST_LIO 喂 Gps_node），也不做积分")
+                    help="真机模式：不发 /Odometry（让真实的 FAST_LIO 喂 Gps_node），也不做积分")
     ap.add_argument("--expect-v", type=float, default=float("nan"),
                     help="期望巡航速度 m/s（由调用方从 Gps_node.cpp 的 compute 第三个参数抓来）")
     args = ap.parse_args()
@@ -177,7 +177,7 @@ def main():
 
     rclpy.init()
     node = Node("gpsnode_sim")
-    pub = node.create_publisher(Odometry, "/odom_map", 10) if not args.no_odom else None
+    pub = node.create_publisher(Odometry, "/Odometry", 10) if not args.no_odom else None
 
     def drain():
         while True:

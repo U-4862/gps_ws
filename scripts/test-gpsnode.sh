@@ -42,10 +42,18 @@ DIR=""
 YES_MOVE=0
 ALLOW_NO_ODOM=0
 TIMEOUT=50
+# 控制器订阅的 odom 话题（Gps_node.cpp:85 的 Sensor 第一个参数）
+ODOM_TOPIC="${GPS_ODOM_TOPIC:-/Odometry}"
 # 底盘 +x 摇杆在世界系里的朝向（scripts/axis-probe.py 实测 ≈ +162°）。
 # 激光/IMU 相对机头装反约 180°：不注入这个偏角，导航会把车往目标反方向开，
 # 横向误差涨过 0.35 m 后 Gps_node.cpp 把摇杆量 ×0.3 → 落到死区以下 → 车停住。
-FRAME_DELTA_DEG="${GPS_FRAME_DELTA_DEG:-162}"
+# 默认值随模式不同：ψ 是**真车硬件**的装配偏角，仿真里没有这个误差，必须为 0；
+# 以前两种模式都默认 162°，导致 --sim 车被反向旋转、永远到不了终点（2026-12-13 实测）。
+if [ "${MODE:-sim}" = "live" ]; then
+    FRAME_DELTA_DEG="${GPS_FRAME_DELTA_DEG:-162}"
+else
+    FRAME_DELTA_DEG="${GPS_FRAME_DELTA_DEG:-0}"
+fi
 # 偏角还要跟随机头（delta = 装配偏角 + 当前 odom yaw）。本机电控实测：包在 yaw 一转就
 # 不跟随机头会越跑越歪，所以默认开；想复现旧行为给 0。
 FRAME_DELTA_FROM_YAW="${GPS_FRAME_DELTA_FROM_YAW:-1}"
@@ -87,18 +95,16 @@ topic_pubs() {
         | head -1 | grep . || echo 0
 }
 
-# 上位机还在不在：/odom_map 直接可用，或者上游给了可搬的来源
+# 上位机还在不在：Gps_node.cpp:85 现在直接订阅 $ODOM_TOPIC（默认 /Odometry，已去掉 relay 中间层）
 odom_source_hint() {
-    local map_pubs odom_pubs corr_pubs
-    ODOM_HINT=""                       # set -u 下必须先赋值：/odom_map 正常时函数提前返回，不能留下未定义
-    map_pubs=$(topic_pubs /odom_map)
-    [ "${map_pubs:-0}" != "0" ] && return 0
-    odom_pubs=$(topic_pubs /Odometry)
-    corr_pubs=$(topic_pubs /odom_corrected)
-    if [ "${odom_pubs:-0}" != "0" ]; then
-        ODOM_HINT="python3 scripts/odom_to_map.py            # /Odometry -> /odom_map（只跑 FAST_LIO 时用这个）"
-    elif [ "${corr_pubs:-0}" != "0" ]; then
-        ODOM_HINT="python3 scripts/odom_to_map.py -i /odom_corrected -o /odom_map"
+    local n
+    ODOM_HINT=""
+    n=$(topic_pubs "$ODOM_TOPIC")
+    [ "${n:-0}" != "0" ] && return 0
+    # 兜底：上游只有回环修正版时，提示可搬
+    n=$(topic_pubs /odom_corrected)
+    if [ "${n:-0}" != "0" ]; then
+        ODOM_HINT="python3 scripts/odom_to_map.py -i /odom_corrected -o $ODOM_TOPIC"
     fi
     return 1
 }
@@ -156,12 +162,12 @@ grep_path_json() {
     python3 - "$NODE_SRC" <<'PY'
 import re, sys, json
 src = open(sys.argv[1], encoding="utf-8").read()
-m = re.search(r"std::vector<Location>\s+tst_path_1\s*\{(.*?)\};", src, re.S)
+m = re.search(r"std::vector<Location>\s+tst_path_3_odom\s*\{(.*?)\};", src, re.S)
 if not m:
-    sys.exit("抓不到 tst_path_1")
+    sys.exit("抓不到 tst_path_3_odom")
 pts = [(float(a), float(b)) for a, b in re.findall(r"\{\s*(-?[0-9.]+)f?\s*,\s*(-?[0-9.]+)f?\s*\}", m.group(1))]
 if not pts:
-    sys.exit("tst_path_1 解析出 0 个点")
+    sys.exit("tst_path_3_odom 解析出 0 个点")
 print(json.dumps(pts))
 PY
 }
@@ -288,20 +294,19 @@ else
         fi
         if ! odom_source_hint; then
             if [ "$ALLOW_NO_ODOM" = 0 ]; then
-                echo "✗ /odom_map 没有发布者，车不会动。" >&2
-                echo "  Gps_node 订阅的是 /odom_map；没 odom 时它在 \`!snap\` 分支直接 continue，" >&2
+                echo "✗ $ODOM_TOPIC 没有发布者，车不会动。" >&2
+                echo "  Gps_node 订阅的是 $ODOM_TOPIC；没 odom 时它在 \`!snap\` 分支直接 continue，" >&2
                 echo "  30 s 一帧都不发，只有退出时补一帧停车帧（就是上回 frames.csv 里那唯一一行）。" >&2
                 echo "  先把上游起起来，例如：" >&2
                 echo "    ros2 launch livox_ros_driver2 msg_MID360_launch.py" >&2
                 echo "    ros2 launch fast_lio mapping.launch.py   # 发 /Odometry 和 /livox/imu" >&2
-                echo "    python3 scripts/odom_to_map.py           # /Odometry -> /odom_map" >&2
-                echo "    ros2 topic hz /odom_map                  # 确认有 10~50 Hz" >&2
+                echo "    ros2 topic hz $ODOM_TOPIC                # 确认有 10~50 Hz" >&2
                 echo "  想让脚本照跑（空跑）：--allow-no-odom" >&2
                 exit 2
             fi
             say "${C_Y}跳过 odom 检查（--allow-no-odom）：这次大概率一帧不发${C_0}"
         elif [ -n "$ODOM_HINT" ]; then
-            say "${C_Y}/odom_map 没发布者，但上游有数据，先搬一下：${C_0}"
+            say "${C_Y}$ODOM_TOPIC 没发布者，但上游有数据，先搬一下：${C_0}"
             say "  $ODOM_HINT"
             [ "$ALLOW_NO_ODOM" = 0 ] && exit 2
         fi

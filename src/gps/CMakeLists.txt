@@ -12,23 +12,22 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
-find_package(behaviortree_cpp REQUIRED)
-find_package(ament_index_cpp REQUIRED)
 
 
-# 执行文件编译
-add_executable(gps_node
-  src/gps_node.cpp
-  src/Nav/PurePursuit.cpp
-  src/Sensor/Sensor.cpp
-)
-ament_target_dependencies(gps_node
-  rclcpp
-  nav_msgs
-  sensor_msgs
-  behaviortree_cpp
-  ament_index_cpp
-)
+# ---- gps_node：旧行为树节点，已移出编译链（2026-12-13 用户确认：完全放弃）----
+# 为什么移出：
+#   1) 它与 Gps_node.cpp（大写 G）是两条并行实现，同仓两个 main 必然互相漂移；
+#   2) 它的源列表一直缺 src/Chassis/SerialChassis.cpp（src/gps_node.cpp 里却
+#      #include "Chassis/SerialChassis.hpp"），于是整包构建在这里链接失败 →
+#      colcon 的 install 阶段永不执行 → install/ 里的 gps_pp_test 一直是旧二进制，
+#      跑测时静默使用旧代码。
+# 现在本包唯一可执行目标是 gps_pp_test。
+# src/gps_node.cpp 与 tree.xml 保留在磁盘上，**只作只读参考，不参与任何构建**。
+# 需要复活时：补回 add_executable(gps_node …)/ament_target_dependencies/
+# target_link_libraries/install(TARGETS)，并还原下面两个 find_package。
+
+# find_package(behaviortree_cpp REQUIRED)   # 只有旧 gps_node 用，已停用
+# find_package(ament_index_cpp REQUIRED)    # 只有旧 gps_node 用，已停用
 
 #本地库文件
 add_library(SerialPort STATIC
@@ -37,12 +36,6 @@ src/SerialPort/usart.cpp
 target_include_directories(SerialPort PUBLIC
 src
 src/SerialPort
-)
-
-target_link_libraries(gps_node behaviortree_cpp SerialPort)
-install(TARGETS
-  gps_node
-  DESTINATION lib/${PROJECT_NAME}
 )
 
 # ---- src/Test/ 已移出编译链 ------------------------------------------------
@@ -77,11 +70,9 @@ install(TARGETS
   DESTINATION lib/${PROJECT_NAME}
 )
 
-# Install behavior tree XML
-install(
-  FILES tree.xml
-  DESTINATION share/${PROJECT_NAME}
-)
+# tree.xml / new_tree.xml：旧行为树节点的数据文件，随旧目标一起停用（2026-12-13）。
+# 两份 .xml 仍在 src/gps/ 下受版本控制，可供查阅；不再 install 到 share。
+# 将来若恢复行为树节点，这里要同步补回 install(FILES … DESTINATION share/${PROJECT_NAME})。
 # Install launch files
 install(
   DIRECTORY launch/

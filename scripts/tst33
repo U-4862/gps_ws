@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# tst33 —— tst_path_3 一键跑的短名字（真名 scripts/run-tst3.sh）。
+# 谁调用都原样转发参数；没参数时默认跑仿真一遍。
+#   scripts/tst33                      == run-tst3.sh --sim
+#   scripts/tst33 --live --archive     == 真车完整跑 + 归档
+#   scripts/tst33 --help               == 看全部选项
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+[ $# -eq 0 ] && set -- --sim
+exec "$HERE/run-tst3.sh" "$@"

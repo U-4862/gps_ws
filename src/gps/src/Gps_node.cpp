@@ -41,6 +41,17 @@ inline const std::vector<Location> tst_path_3 {
                         {9.25f ,1.90f}
 };
 
+
+inline const std::vector<Location> tst_path_3_odom {
+    { 0.00f, 0.00f},
+    { 0.00f, 0.65f},
+    { 0.00f, 1.10f},
+    {-0.45f, 1.10f},
+    {-1.00f, 1.10f},
+    {-1.40f, 1.10f},
+    {-1.40f, 1.55f}
+};
+
 using chassis_protocol::Frame;
 using chassis_protocol::kRadarFrameLen;
 
@@ -71,7 +82,7 @@ int main(int argc, char** argv)
 {
     rclcpp::init(argc, argv);
 
-    auto sensor = std::make_shared<Sensor>("/odom_map", "/livox/imu");
+    auto sensor = std::make_shared<Sensor>("/Odometry", "/livox/imu");
     rclcpp::executors::SingleThreadedExecutor exec;
     exec.add_node(sensor);
 
@@ -99,7 +110,7 @@ int main(int argc, char** argv)
         s.y     = static_cast<float>(snap->pose.y);
         s.theta = static_cast<float>(sensor->currentYaw());
 
-        if (path_test(s , tst_path_3)) break;                          // 到达
+        if (path_test(s , tst_path_3_odom)) break;                          // 到达
         std::this_thread::sleep_for(std::chrono::milliseconds(50));   // 20 Hz
     }
 

@@ -56,7 +56,9 @@ ODOM_CHECK="$WS/scripts/bag-odom-check.py"
 
 # 值得录的白名单：gps 链路读的、行为树要看的、复盘时要对齐的。
 # 不存在的 topic 不用管——recorder 会等；一直没出现就等于没录到，报告里会写。
-DEFAULT_TOPICS=(/odom_corrected /Odometry /odom_map /livox/imu /cmd_vel /tf /tf_static /joy)
+# /livox/lidar 必须在列：它是雷达原始点云，事后复算建图/净空/障碍的唯一依据，
+# 没有它就只能拿到 /livox/imu（2026-12-13 用户要求：每次实测原始保留雷达数据）。
+DEFAULT_TOPICS=(/livox/lidar /livox/imu /odom_corrected /Odometry /odom_map /cmd_vel /tf /tf_static /joy)
 
 if [ -t 1 ]; then
     C_R=$'\033[31m'; C_G=$'\033[32m'; C_Y=$'\033[33m'; C_D=$'\033[2m'; C_0=$'\033[0m'
