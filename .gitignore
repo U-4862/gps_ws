@@ -29,6 +29,13 @@ examples/
 src/gps_sim/
 
 
+# CLion / clangd 的编译数据库（scripts/clion/gen-compile-db.sh 生成，可随时重建）
+compile_commands.json
+
+# Debug 构建目录：与 build/ install/ 隔离，避免把 Release 产物盖掉
+build-debug/
+install-debug/
+
 # 本地临时/调试产物
 .dsh-tmp/
 

@@ -36,9 +36,9 @@ public:
           cfg_(config)
     {}
 
-    const rclcpp::Logger& logger() const { return logger_; }
-    Sensor& sensor() const { return *sensor_; }
-    const RunConfig& config() const { return cfg_; }
+    const rclcpp::Logger&   logger() const { return logger_; }
+    Sensor&                 sensor() const { return *sensor_; }
+    const RunConfig&        config() const { return cfg_; }
 
 private:
     rclcpp::Logger logger_;

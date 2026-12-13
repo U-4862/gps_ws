@@ -1,0 +1,957 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Robocon 2027 · 场地点位与路径编辑器</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2b313d;
+    --fg:#e6e9ef; --dim:#8b93a3; --accent:#4c9aff; --red:#e2564a; --blue:#3f77dd;
+    --ok:#3fb950; --warn:#d99a2b;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{background:var(--bg);color:var(--fg);font:13px/1.5 "Noto Sans CJK SC","Source Han Sans SC",system-ui,sans-serif;overflow:hidden}
+  #app{display:flex;height:100%}
+  aside{width:330px;min-width:330px;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column}
+  header{padding:12px 14px;border-bottom:1px solid var(--line)}
+  header h1{margin:0;font-size:14px;font-weight:600;letter-spacing:.2px}
+  header p{margin:6px 0 0;font-size:11.5px;color:var(--dim)}
+  .scroll{overflow:auto;padding:10px 12px 60px;flex:1}
+  section{margin-bottom:14px;border:1px solid var(--line);border-radius:8px;background:var(--panel2)}
+  section>h2{margin:0;padding:8px 10px;font-size:12px;font-weight:600;color:#cfd6e4;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}
+  section>h2 span{font-weight:400;color:var(--dim);font-size:11px}
+  .body{padding:9px 10px}
+  button{background:#242a35;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:5px 9px;font-size:12px;cursor:pointer}
+  button:hover{border-color:#3d4655;background:#2a3140}
+  button.primary{background:#22406b;border-color:#2f5c99;color:#dbe9ff}
+  button.primary:hover{background:#274b7d}
+  button.danger{background:#3a2124;border-color:#5c2f34;color:#f3c3c7}
+  button.wide{width:100%;margin-top:6px}
+  .row{display:flex;gap:6px;align-items:center;margin-bottom:6px}
+  .row:last-child{margin-bottom:0}
+  .row>label{color:var(--dim);font-size:11.5px;min-width:52px}
+  input[type=text],input[type=number]{background:#12151b;border:1px solid var(--line);color:var(--fg);border-radius:5px;padding:4px 6px;font-size:12px;width:100%}
+  input:focus{outline:1px solid #3a5f92}
+  .kv{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  .stat{background:#12151b;border:1px solid var(--line);border-radius:6px;padding:6px 8px}
+  .stat b{display:block;font-size:15px;font-weight:600}
+  .stat span{color:var(--dim);font-size:11px}
+  ul.list{list-style:none;margin:0;padding:0;max-height:230px;overflow:auto}
+  ul.list li{display:flex;gap:6px;align-items:center;padding:4px 6px;border-radius:5px;cursor:pointer;font-size:12px}
+  ul.list li:hover{background:#232936}
+  ul.list li.sel{background:#1d3352;outline:1px solid #35557f}
+  ul.list li .dot{width:8px;height:8px;border-radius:50%;flex:none}
+  ul.list li .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  ul.list li .xy{color:var(--dim);font-variant-numeric:tabular-nums;font-size:11px}
+  ul.list li .x{opacity:0;border:none;background:none;color:#c98;padding:0 3px;cursor:pointer}
+  ul.list li:hover .x{opacity:1}
+  .tag{font-size:10px;padding:1px 5px;border-radius:99px;border:1px solid var(--line);color:var(--dim)}
+  .hint{color:var(--dim);font-size:11.5px;line-height:1.7}
+  kbd{background:#12151b;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 4px;font-size:11px;font-variant-numeric:tabular-nums}
+  main{position:relative;flex:1;min-width:0}
+  canvas{display:block;width:100%;height:100%;cursor:crosshair;touch-action:none}
+  #hud{position:absolute;left:12px;bottom:12px;background:rgba(15,17,21,.86);border:1px solid var(--line);border-radius:7px;padding:6px 9px;font-size:11.5px;color:var(--dim);font-variant-numeric:tabular-nums;pointer-events:none}
+  #hud b{color:var(--fg);font-weight:500}
+  #toast{position:absolute;left:50%;top:14px;transform:translateX(-50%) translateY(-12px);background:#1d2431;border:1px solid #33507a;color:#dce9ff;padding:6px 12px;border-radius:7px;font-size:12px;opacity:0;transition:.18s;pointer-events:none}
+  #toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+  .legend{position:absolute;right:12px;top:12px;background:rgba(15,17,21,.86);border:1px solid var(--line);border-radius:7px;padding:8px 10px;font-size:11px;color:var(--dim);line-height:1.9}
+  .legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+  textarea{width:100%;height:120px;background:#12151b;border:1px solid var(--line);color:#cfd6e4;border-radius:6px;padding:6px;font:11.5px/1.5 ui-monospace,monospace;resize:vertical}
+</style>
+</head>
+<body>
+<div id="app">
+  <aside>
+    <header>
+      <h1>Robocon 2027 · 场地点位 / 路径</h1>
+      <p>坐标 = 场地米制坐标：原点红队角，+x 红→蓝，+y 南→Mustika（与 gps_sim / STEP 模型一致）</p>
+    </header>
+    <div class="scroll">
+
+      <section>
+        <h2>路线 <span id="routeCount">0 点</span></h2>
+        <div class="body">
+          <div class="kv">
+            <div class="stat"><b id="statLen">0.00</b><span>总长 m</span></div>
+            <div class="stat"><b id="statEta">0.0</b><span>ETA s @ <span id="spdLbl">0.15</span> m/s</span></div>
+          </div>
+          <div class="row" style="margin-top:8px">
+            <label>速度</label>
+            <input type="number" id="speedIn" value="0.15" step="0.01" min="0.02">
+          </div>
+          <ul class="list" id="routeList"></ul>
+          <div class="row" style="margin-top:6px">
+            <button id="btnClearRoute" class="wide">清空路线</button>
+            <button id="btnReverse" class="wide">反转顺序</button>
+          </div>
+          <div class="row">
+            <button id="btnFromBR" class="primary wide">以 BR 为起点</button>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2>点位 <span id="ptCount">0</span></h2>
+        <div class="body">
+          <div class="row">
+            <input type="text" id="filter" placeholder="搜索点名…">
+          </div>
+          <ul class="list" id="ptList"></ul>
+          <div class="row" style="margin-top:6px">
+            <label>拖动点</label>
+            <span class="hint" style="flex:1">Alt+点击空白 = 在该处新建点</span>
+          </div>
+          <div class="row">
+            <button id="btnAddHere" class="wide">在视图中心加一个点</button>
+            <button id="btnDeletePoint" class="danger wide">删除选中点</button>
+          </div>
+          <div class="row">
+            <label>吸附</label>
+            <input type="number" id="snapIn" value="0.05" step="0.05" min="0">
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2>显示</h2>
+        <div class="body">
+          <div class="row"><label><input type="checkbox" id="cbGrid" checked> 网格 1 m</label>
+            <label><input type="checkbox" id="cbNames" checked> 点名</label></div>
+          <div class="row"><label><input type="checkbox" id="cbZones" checked> 分区/结构</label>
+            <label><input type="checkbox" id="cbHeights" checked> 高台阴影</label></div>
+          <div class="row"><label><input type="checkbox" id="cbSegs" checked> 段长标注</label>
+            <label><input type="checkbox" id="cbArrows" checked> 方向箭头</label></div>
+          <p class="hint" style="margin:8px 0 0">
+            <kbd>滚轮</kbd> 缩放 · <kbd>拖空白</kbd> 平移 · <kbd>双击点</kbd> 追加到路线 ·
+            <kbd>Delete</kbd> 删选中点 · <kbd>Esc</kbd> 取消选择
+          </p>
+        </div>
+      </section>
+
+      <section>
+        <h2>导出 / 导入</h2>
+        <div class="body">
+          <div class="row">
+            <button id="btnJson" class="primary wide">复制 JSON</button>
+            <button id="btnDemo" class="wide">示例路线：BR → 绕 L1 → 登 L2？</button>
+            <button id="btnDemo2" class="wide">示例路线：BR → 南侧绕行 → 楼梯 → TA_R</button>
+            <button id="btnCpp" class="wide">复制 C++ point_map</button>
+          </div>
+          <div class="row">
+            <button id="btnDownload" class="wide">下载 route.json</button>
+            <button id="btnLoad" class="wide">从文本导入</button>
+          </div>
+          <textarea id="io" placeholder="JSON 会出现在这里；也可以贴一段 JSON 后点「从文本导入」"></textarea>
+          <div class="row" style="margin-top:6px">
+            <button id="btnSave" class="wide">存到浏览器</button>
+            <button id="btnReset" class="wide">恢复默认点位</button>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2>场地事实 <span>Appendix V1.1</span></h2>
+        <div class="body">
+          <p class="hint" style="margin:0">
+            场地 11 m × 11 m，围挡 50×100 骑在边线上 → 内侧净空 10.95 m。<br>
+            L1 6000×6000 顶 0.60，围挡 30×50 立在 6000 外缘内侧（净地面 5.94 m），只在两个
+            Transfer Area 开口；通道带在 L1 <b>外侧</b>（红 x1.5–2.5 / 蓝 x8.5–9.5，由 0.3 平地 +
+            4 级楼梯 + 1.0 TA + 3.5 坡道组成）。<br>
+            L2 3000×3000 顶 0.90，中央立柱 Ø0.27 高 0.80（顶 1.70）。<br>
+            蓝队 BR 起点 (10.65, 0.35)：距南边界只有 0.35 m，<b>左转 45° 就出界</b>，开局只能右转或直行。
+          </p>
+        </div>
+      </section>
+
+    </div>
+  </aside>
+  <main>
+    <canvas id="c"></canvas>
+    <div class="legend" id="legend"></div>
+    <div id="hud">x <b id="hx">—</b> · y <b id="hy">—</b> · <b id="hzoom">—</b></div>
+    <div id="toast"></div>
+  </main>
+</div>
+
+<script>
+"use strict";
+
+/* =========================================================================
+   1. 场地几何 —— 单一真相：全部取自 Appendix V1.1 的尺寸，单位米。
+   改尺寸只动这里，渲染、命中检测、导出都用同一套常量。
+   ========================================================================= */
+const F = 11.0;              // 场地 11000 × 11000
+const KERB = 0.05, KERB_H = 0.10;   // 场地围挡：50 宽 × 100 高，骑在边线上
+const CX = F / 2;            // 中线 x = 5.5（红 | 蓝）
+
+const L1 = {x0: 2.5, x1: 8.5, y0: 2.5, y1: 8.5, top: 0.60};
+const L1_BAR = 0.03;         // L1 围挡厚 30，高 50，立在 6000 外缘内侧
+const L2 = {x0: 4.0, x1: 7.0, y0: 4.0, y1: 7.0, top: 0.90};
+const PILLAR_R = 0.135;      // Ø270
+const PILLAR_H = 0.80;       // 从 L2 顶面算
+
+// 通道带（红队；蓝队 x 镜像）
+const BAND = {w: 1.0, flat: 0.3, stairs: 1.2, ta: 1.0, ramp: 3.5};
+const RAMP_DROP = 0.60;      // 坡道落差 = L1 高 600
+const TA_Y0 = 3.7, TA_Y1 = 4.7;           // Transfer Area y 区间（两侧同）
+const STAIR_Y0 = 2.5, STAIR_Y1 = 3.7;     // 楼梯 y 区间（4 级 × 300 踏面 / 150 踢面）
+const RAMP_Y0 = 4.7, RAMP_Y1 = 8.2;       // 坡道 y 区间（高边贴 TA）
+
+// 建筑点 500×500：L1 四角（贴围挡内表面）、L1 中线两个、L2 四角
+const SPOT = 0.5;
+const L1_IN = L1.x0 + L1_BAR, L1_IN1 = L1.x1 - L1_BAR;   // 2.53 / 8.47
+const spotL1Corners = [
+  {x0: L1_IN,  y0: L1_IN,  id:"红-西南"}, {x0: L1_IN,  y0: L1_IN1 - SPOT, id:"红-西北"},
+  {x0: L1_IN1 - SPOT, y0: L1_IN, id:"蓝-东南"}, {x0: L1_IN1 - SPOT, y0: L1_IN1 - SPOT, id:"蓝-东北"},
+];
+const spotL1Shared = [   // L1 中线共享区 750 深 × 1000 宽，Spot 居中线
+  {x0: CX - SPOT/2, y0: L1_IN,  id:"中线-南"},
+  {x0: CX - SPOT/2, y0: L1_IN1 - SPOT, id:"中线-北"},
+];
+const spotL2 = [
+  {x0: L2.x0, y0: L2.y0, id:"L2-西南"}, {x0: L2.x1 - SPOT, y0: L2.y0, id:"L2-东南"},
+  {x0: L2.x0, y0: L2.y1 - SPOT, id:"L2-西北"}, {x0: L2.x1 - SPOT, y0: L2.y1 - SPOT, id:"L2-东北"},
+];
+
+// 起始/重试点：每队两格 700×700，间距 100，贴南边线
+const START = {w: 0.7, gap: 0.1};
+const startZones = [
+  {x0: 0.0, y0: 0.0, team:"red"}, {x0: 0.8, y0: 0.0, team:"red"},
+  {x0: 9.5, y0: 0.0, team:"blue"}, {x0: 10.3, y0: 0.0, team:"blue"},
+];
+// 储物区 2000 × 1000，贴北边线
+const storageZones = [{x0: 0, y0: 10.0}, {x0: 9.0, y0: 10.0}];
+// 地面共享区 1200×1200，中心线跨两侧；天方格 5×5 × 200，留 100 边框
+const SHARED = {w: 1.2};
+const sharedZones = [
+  {cx: CX, cy: 1.85 - SHARED.w/2},   // 南：0.65 → 1.85
+  {cx: CX, cy: 11 - 0.65 - SHARED.w/2}, // 北：9.15 → 10.35
+];
+const SKY = 0.2;
+const MUSTIKA = {x: CX, y: 9.75, r: 0.105, plate: 1.0};
+
+// L1 Retry Zone 700×700，贴 L1 围挡内表面、距角 700
+const RETRY = 0.7;
+const retryZones = [
+  {x0: L1_IN, y0: L1_IN1 - RETRY, team:"red"},
+  {x0: L1_IN1 - RETRY, y0: L1_IN1 - RETRY, team:"blue"},
+];
+
+// 中央分隔栏 30 厚 × 50 高；地面段与 L1 段断点不同
+const DIV_SEGS_GROUND = [[0.0, 0.65], [1.85, 2.5], [8.5, 9.15], [10.35, 11.0]];
+const DIV_SEGS_L1     = [[3.25, 4.0], [7.0, 7.75]];
+
+/* =========================================================================
+   2. 预置点位 —— 由上面的常量算出来，不写死坐标
+   ========================================================================= */
+function presetPoints() {
+  const P = [];
+  const add = (name, x, y, color, note) => P.push({name, x, y, color, note});
+  // 起点（比赛开始位置在这两格里选）
+  add("BR",   10.65, 0.35, "#3f77dd", "蓝队 BR 起点（东南角那格）");
+  add("BR2",   9.85, 0.35, "#6f95d8", "蓝队另一格 Start/Retry");
+  add("RR",    0.35, 0.35, "#e2564a", "红队起点（Zone 1 正中）");
+  add("RR2",   1.15, 0.35, "#d98a83", "红队另一格");
+  // 储物区中心
+  add("STORE_B", 10.0, 10.5, "#3f77dd", "蓝队 Storage 中心");
+  add("STORE_R",  1.0, 10.5, "#e2564a", "红队 Storage 中心");
+  // 地面共享区 / Mustika / 天方
+  add("SKY",      CX, 1.25, "#c9a227", "天方格阵中心（5×5×200）");
+  add("MUSTIKA",  CX, MUSTIKA.y, "#c9a227", "Mustika 立柱（Ø270，顶 500）");
+  // 通道带关键点（红 / 蓝镜像）
+  add("TA_R",  2.0, (TA_Y0+TA_Y1)/2, "#d99a2b", "红队 Transfer Area（底 600）");
+  add("TA_B",  9.0, (TA_Y0+TA_Y1)/2, "#d99a2b", "蓝队 Transfer Area（底 600）");
+  add("STAIR_R", 2.0, (STAIR_Y0+STAIR_Y1)/2, "#a06a2b", "红队楼梯中段");
+  add("STAIR_B", 9.0, (STAIR_Y0+STAIR_Y1)/2, "#a06a2b", "蓝队楼梯中段");
+  add("RAMP_R", 2.0, 6.45, "#b5563f", "红队坡道中点");
+  add("RAMP_B", 9.0, 6.45, "#b5563f", "蓝队坡道中点");
+  // L1 建筑点（4 角 + 中线 2 个）
+  for (const s of spotL1Corners) add("SP_" + s.id, s.x0 + SPOT/2, s.y0 + SPOT/2, "#3f7f5f", "L1 建筑点");
+  for (const s of spotL1Shared) add("SP_" + s.id, s.x0 + SPOT/2, s.y0 + SPOT/2, "#3f7f5f", "L1 中线建筑点");
+  // L2 建筑点
+  for (const s of spotL2) add("SP_" + s.id, s.x0 + SPOT/2, s.y0 + SPOT/2, "#2f6f4f", "L2 建筑点");
+  add("L2_C", CX, CX, "#2f6f4f", "L2 中心（中央立柱）");
+  return P;
+}
+const DEFAULT_POINTS = presetPoints();
+
+/* =========================================================================
+   3. 状态
+   ========================================================================= */
+const state = {
+  points: DEFAULT_POINTS.map((p, i) => ({...p, id: "p" + i, fixed: true})),
+  route: [],
+  sel: null,
+  view: {ox: 0, oy: 0, s: 60},
+  snap: 0.05,
+  speed: 0.15,
+  grid: true, names: true, zones: true, heights: true, segs: true, arrows: true,
+};
+let nextId = state.points.length;
+
+const cv = document.getElementById("c");
+const ctx = cv.getContext("2d");
+let W = 0, H = 0, DPR = 1;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = cv.clientWidth; H = cv.clientHeight;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  draw();
+}
+
+/* 世界 ↔ 屏幕。+y 朝上，所以屏幕 y 取反。 */
+function w2s(x, y) { return [state.view.ox + x * state.view.s, state.view.oy - y * state.view.s]; }
+function s2w(px, py) { return [(px - state.view.ox) / state.view.s, (state.view.oy - py) / state.view.s]; }
+
+function fitView() {
+  const s = Math.min(W / (F + 2.0), H / (F + 2.0));
+  state.view.s = s;
+  state.view.ox = W / 2 - (F / 2) * s;
+  state.view.oy = H / 2 + (F / 2) * s;
+}
+function zoomAt(px, py, factor) {
+  const [wx, wy] = s2w(px, py);
+  state.view.s = Math.max(14, Math.min(320, state.view.s * factor));
+  state.view.ox = px - wx * state.view.s;
+  state.view.oy = py + wy * state.view.s;
+  draw();
+}
+
+/* =========================================================================
+   4. 绘制
+   ========================================================================= */
+const COL = {
+  groundRed: "#2a1c20", groundBlue: "#1a2130",
+  l1Red: "#3a2a25", l1Blue: "#243033",
+  l2: "#2f2f33", bandRed: "#4a2f2a", bandBlue: "#2a3444",
+  ta: "#5a4320", stair: "#3d2f2a", spot: "#1f4535", spotL2: "#1b3a2c",
+  retryR: "#4a1d1f", retryB: "#1d2b4a", storageR: "#4a1d1f", storageB: "#1d2b4a",
+  kerb: "#8a6a3a", l1bar: "#8e6ef0", divG: "#c07a2a", divL: "#2e8f96",
+  skyCell: "#c9b98a", skyGap: "#2a2a2a", pillar: "#d8c14a",
+  route: "#63d19a", routeHi: "#9df0c0",
+};
+
+function rect(x0, y0, w, h, fill, stroke, lw) {
+  const [ax, ay] = w2s(x0, y0 + h);
+  ctx.beginPath();
+  ctx.rect(ax, ay, w * state.view.s, h * state.view.s);
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw || 1; ctx.stroke(); }
+}
+function polyRect(x0, y0, x1, y1, fill, stroke, lw) { rect(x0, y0, x1 - x0, y1 - y0, fill, stroke, lw); }
+
+function line(x0, y0, x1, y1, color, lw, dash) {
+  const [ax, ay] = w2s(x0, y0), [bx, by] = w2s(x1, y1);
+  ctx.save();
+  ctx.strokeStyle = color; ctx.lineWidth = lw || 1;
+  if (dash) ctx.setLineDash(dash);
+  ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+  ctx.restore();
+}
+function circle(x, y, r, fill, stroke, lw) {
+  const [ax, ay] = w2s(x, y);
+  ctx.beginPath(); ctx.arc(ax, ay, Math.max(1, r * state.view.s), 0, Math.PI * 2);
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw || 1; ctx.stroke(); }
+}
+function text(str, x, y, color, size, align, baseline) {
+  const [ax, ay] = w2s(x, y);
+  ctx.save();
+  ctx.fillStyle = color || "#cfd6e4";
+  ctx.font = (size || 11) + "px 'Noto Sans CJK SC',system-ui,sans-serif";
+  ctx.textAlign = align || "center"; ctx.textBaseline = baseline || "middle";
+  ctx.fillText(str, ax, ay);
+  ctx.restore();
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  const s = state.view.s;
+
+  // 场外底色
+  ctx.fillStyle = "#0b0d11"; ctx.fillRect(0, 0, W, H);
+
+  if (state.zones) {
+    // 两队地面
+    rect(0, 0, CX, F, COL.groundRed);
+    rect(CX, 0, F - CX, F, COL.groundBlue);
+
+    // L1（含高度阴影）
+    const lift = state.heights ? Math.min(10, L1.top * s * 0.28) : 0;
+    if (lift > 0.5) {
+      ctx.fillStyle = "rgba(0,0,0,.45)";
+      const [ax, ay] = w2s(L1.x0, L1.y1);
+      ctx.fillRect(ax + lift * 0.6, ay + lift, (L1.x1 - L1.x0) * s, (L1.y1 - L1.y0) * s);
+    }
+    rect(L1.x0, L1.y0, L1.x1 - L1.x0, L1.y1 - L1.y0, COL.l1Red, null);
+    rect(CX, L1.y0, L1.x1 - CX, L1.y1 - L1.y0, COL.l1Blue, null);
+    ctx.strokeStyle = "rgba(235,205,175,.75)"; ctx.lineWidth = 1.6;
+    ctx.strokeRect(...w2s(L1.x0, L1.y1), (L1.x1 - L1.x0) * s, (L1.y1 - L1.y0) * s);
+
+    // 通道带（红/蓝）
+    const bands = [
+      {x0: 1.5, x1: 2.5, fill: COL.bandRed},
+      {x0: 8.5, x1: 9.5, fill: COL.bandBlue},
+    ];
+    for (const b of bands) {
+      rect(b.x0, RAMP_Y0, b.x1 - b.x0, RAMP_Y1 - RAMP_Y0, b.fill);
+      rect(b.x0, TA_Y0, b.x1 - b.x0, TA_Y1 - TA_Y0, COL.ta);
+      rect(b.x0, STAIR_Y0, b.x1 - b.x0, STAIR_Y1 - STAIR_Y0, COL.stair);
+      // 4 级楼梯线
+      for (let i = 1; i < 4; i++) {
+        const y = STAIR_Y0 + (STAIR_Y1 - STAIR_Y0) * i / 4;
+        line(b.x0, y, b.x1, y, "rgba(230,230,230,.22)", 1);
+      }
+      // 坡道等高线
+      for (let i = 1; i <= 5; i++) {
+        const y = RAMP_Y0 + (RAMP_Y1 - RAMP_Y0) * i / 6;
+        line(b.x0, y, b.x1, y, "rgba(255,255,255,.07)", 1);
+      }
+    }
+
+    // L2
+    const lift2 = state.heights ? Math.min(8, (L2.top - L1.top) * s * 0.28) : 0;
+    if (lift2 > 0.3) {
+      ctx.fillStyle = "rgba(0,0,0,.45)";
+      const [ax2, ay2] = w2s(L2.x0, L2.y1);
+      ctx.fillRect(ax2 + lift2 * 0.6, ay2 + lift2, (L2.x1 - L2.x0) * s, (L2.y1 - L2.y0) * s);
+    }
+    polyRect(L2.x0, L2.y0, L2.x1, L2.y1, COL.l2, "rgba(200,200,210,.45)", 1.2);
+
+    // 建筑点
+    const drawSpot = (sp, col) => polyRect(sp.x0, sp.y0, sp.x0 + SPOT, sp.y0 + SPOT, col, "rgba(160,220,190,.35)", 1);
+    spotL1Corners.forEach(sp => drawSpot(sp, COL.spot));
+    spotL1Shared.forEach(sp => drawSpot(sp, COL.spot));
+    spotL2.forEach(sp => drawSpot(sp, COL.spotL2));
+
+    // 中央立柱 + Mustika
+    circle(CX, CX, PILLAR_R, COL.pillar, "#000", 1);
+    circle(MUSTIKA.x, MUSTIKA.y, MUSTIKA.plate / 2, "rgba(180,170,150,.13)", "rgba(200,190,170,.5)", 1);
+    circle(MUSTIKA.x, MUSTIKA.y, MUSTIKA.r, COL.pillar, "#000", 1);
+
+    // 起始/重试点
+    for (const z of startZones) {
+      rect(z.x0, z.y0, START.w, START.w, z.team === "red" ? COL.retryR : COL.retryB,
+           z.team === "red" ? "rgba(226,86,74,.75)" : "rgba(90,130,220,.75)", 1.2);
+    }
+    // 储物区
+    for (const z of storageZones) {
+      const isRed = z.x0 < 1;
+      rect(z.x0, z.y0, 2.0, 1.0, isRed ? COL.storageR : COL.storageB,
+           isRed ? "rgba(226,86,74,.6)" : "rgba(90,130,220,.6)", 1);
+      // 20 个 Earth Block：2 列 × 5 行，2 层（只画顶层示意）
+      for (let c = 0; c < 5; c++) for (let r = 0; r < 2; r++) {
+        const bx = z.x0 + 0.075 + c * 0.38, by = z.y0 + 0.075 + r * 0.48;
+        polyRect(bx, by, bx + 0.35, by + 0.35, isRed ? "rgba(200,120,60,.55)" : "rgba(80,120,200,.55)");
+      }
+    }
+    // L1 Retry Zone
+    for (const z of retryZones) {
+      rect(z.x0, z.y0, RETRY, RETRY, z.team === "red" ? COL.retryR : COL.retryB,
+           z.team === "red" ? "rgba(226,86,74,.7)" : "rgba(90,130,220,.7)", 1.1);
+    }
+    // 地面共享区 + 天方格
+    for (const z of sharedZones) {
+      rect(z.cx - SHARED.w / 2, z.cy - SHARED.w / 2, SHARED.w, SHARED.w, "rgba(140,150,170,.10)", "rgba(180,190,210,.45)", 1);
+    }
+    // 天方 5×5
+    {
+      const gy = 1.25, half = 0.5;
+      for (let r = 0; r < 5; r++) for (let c = 0; c < 5; c++) {
+        const x0 = CX - half + c * SKY, y0 = gy - half + r * SKY;
+        const odd = (r + c) % 2 === 0, center = (r === 2 && c === 2);
+        rect(x0, y0, SKY, SKY, odd && !center ? COL.skyCell : COL.skyGap, "rgba(0,0,0,.4)", .6);
+      }
+    }
+
+    // L1 围挡（4 段，两个 TA 开口）
+    const bar = (x0, y0, x1, y1) => polyRect(x0, y0, x1, y1, COL.l1bar);
+    bar(L1.x0, L1.y0, L1.x0 + L1_BAR, STAIR_Y0 + 0.0);              // 西-下段（到楼梯口）
+    bar(L1.x0, TA_Y1, L1.x0 + L1_BAR, L1.y1);                        // 西-上段
+    bar(L1.x1 - L1_BAR, L1.y0, L1.x1, STAIR_Y0);
+    bar(L1.x1 - L1_BAR, TA_Y1, L1.x1, L1.y1);
+    bar(L1.x0, L1.y0, STAIR_Y0, L1.y0 + L1_BAR);                     // 南段（留中线共享区）
+    bar(CX + 0.5, L1.y0, L1.x1, L1.y0 + L1_BAR);
+    bar(L1.x0, L1.y1 - L1_BAR, CX - 0.5, L1.y1);
+    bar(CX + 0.5, L1.y1 - L1_BAR, L1.x1, L1.y1);
+
+    // 中央分隔栏
+    for (const [a, b] of DIV_SEGS_GROUND) line(CX, a, CX, b, COL.divG, 2.2);
+    for (const [a, b] of DIV_SEGS_L1) line(CX, a, CX, b, COL.divL, 2.2);
+
+    // 场地围挡
+    ctx.strokeStyle = COL.kerb; ctx.lineWidth = Math.max(2, KERB * s);
+    ctx.strokeRect(...w2s(0, F), F * s, F * s);
+  }
+
+  // 网格
+  if (state.grid) {
+    ctx.save(); ctx.lineWidth = 1;
+    for (let i = 0; i <= 22; i++) {
+      const v = i * 0.5;
+      ctx.strokeStyle = (i % 2 === 0) ? "rgba(255,255,255,.10)" : "rgba(255,255,255,.045)";
+      let a = w2s(v, 0), b = w2s(v, F);
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      a = w2s(0, v); b = w2s(F, v);
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      if (i % 2 === 0 && v <= F) {
+        text(String(v), v, -0.18, "rgba(180,190,210,.45)", 10, "center", "top");
+        if (v > 0) text(String(v), -0.18, v, "rgba(180,190,210,.45)", 10, "right", "middle");
+      }
+    }
+    ctx.restore();
+  }
+
+  // 路线
+  const routePts = state.route.map(id => state.points.find(p => p.id === id)).filter(Boolean);
+  if (routePts.length > 1) {
+    ctx.save();
+    ctx.lineJoin = "round"; ctx.lineCap = "round";
+    ctx.strokeStyle = COL.route; ctx.lineWidth = Math.max(2, Math.min(4.5, state.view.s * 0.045));
+    ctx.beginPath();
+    routePts.forEach((p, i) => {
+      const [ax, ay] = w2s(p.x, p.y);
+      i ? ctx.lineTo(ax, ay) : ctx.moveTo(ax, ay);
+    });
+    ctx.stroke();
+    ctx.restore();
+
+    // 段长标注 + 箭头
+    for (let i = 0; i < routePts.length - 1; i++) {
+      const a = routePts[i], b = routePts[i + 1];
+      const d = Math.hypot(b.x - a.x, b.y - a.y);
+      if (state.segs && d > 0.15) {
+        text(d.toFixed(2) + " m", (a.x + b.x) / 2, (a.y + b.y) / 2, "#b8f0d4", 10.5);
+      }
+      if (state.arrows && d > 0.25) {
+        const ux = (b.x - a.x) / d, uy = (b.y - a.y) / d;
+        const mx = a.x + ux * d * 0.62, my = a.y + uy * d * 0.62;
+        const [px, py] = w2s(mx, my);
+        const ang = Math.atan2(-uy, ux), L = 9;
+        ctx.save(); ctx.fillStyle = COL.route; ctx.translate(px, py); ctx.rotate(ang);
+        ctx.beginPath(); ctx.moveTo(L, 0); ctx.lineTo(-L * 0.7, L * 0.55); ctx.lineTo(-L * 0.7, -L * 0.55);
+        ctx.closePath(); ctx.fill(); ctx.restore();
+      }
+    }
+  }
+
+  // 点位
+  for (const p of state.points) {
+    const [px, py] = w2s(p.x, p.y);
+    const inRoute = state.route.includes(p.id);
+    const isSel = state.sel === p.id;
+    ctx.beginPath();
+    ctx.arc(px, py, isSel ? 6.5 : 4.6, 0, Math.PI * 2);
+    ctx.fillStyle = p.color || "#9aa4b8"; ctx.fill();
+    if (inRoute) { ctx.strokeStyle = COL.routeHi; ctx.lineWidth = 2.2; ctx.stroke(); }
+    if (isSel) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.6; ctx.stroke(); }
+    const showName = state.names && (s >= 86 || inRoute || isSel);
+    if (showName) {
+      const label = p.name;
+      ctx.save();
+      ctx.font = "11px 'Noto Sans CJK SC',system-ui,sans-serif";
+      ctx.textAlign = "left"; ctx.textBaseline = "middle";
+      const w = ctx.measureText(label).width;
+      ctx.fillStyle = "rgba(10,12,16,.72)";
+      ctx.fillRect(px + 7, py - 8, w + 6, 15);
+      ctx.fillStyle = "#dfe6f2";
+      ctx.fillText(label, px + 10, py + 0.5);
+      ctx.restore();
+    }
+  }
+
+  drawHud();
+  drawLegend();
+}
+
+function drawHud() {
+  document.getElementById("hzoom").textContent = (state.view.s / 60).toFixed(2) + "×";
+}
+
+function drawLegend() {
+  const items = [
+    ["#8a6a3a", "场地围挡 50×100"],
+    ["#8e6ef0", "L1 围挡 30×50（TA 开口）"],
+    ["#c07a2a", "中央分隔（地面段）"],
+    ["#2e8f96", "中央分隔（L1 段）"],
+    ["#3f7f5f", "建筑点 500×500"],
+    ["#63d19a", "路线"],
+  ];
+  document.getElementById("legend").innerHTML = items
+    .map(([c, t]) => `<div><i style="background:${c}"></i>${t}</div>`).join("");
+}
+
+/* =========================================================================
+   5. 交互
+   ========================================================================= */
+let drag = null;     // {mode:'pan'|'point', id, dx, dy, sx, sy}
+let moved = false;
+
+function hitPoint(px, py) {
+  let best = null, bestD = 12;
+  for (const p of state.points) {
+    const [ax, ay] = w2s(p.x, p.y);
+    const d = Math.hypot(ax - px, ay - py);
+    if (d < bestD) { bestD = d; best = p; }
+  }
+  return best;
+}
+function snap(v) { const s = state.snap; return s > 0 ? Math.round(v / s) * s : v; }
+
+cv.addEventListener("pointerdown", (e) => {
+  const r = cv.getBoundingClientRect();
+  const px = e.clientX - r.left, py = e.clientY - r.top;
+  const hit = hitPoint(px, py);
+  moved = false;
+  if (hit && e.button === 0) {
+    state.sel = hit.id;
+    drag = {mode: "point", id: hit.id, ox: hit.x, oy: hit.y, px, py};
+    cv.setPointerCapture(e.pointerId);
+    syncPanels();
+  } else {
+    drag = {mode: "pan", px, py, ox: state.view.ox, oy: state.view.oy};
+    cv.setPointerCapture(e.pointerId);
+  }
+  draw();
+});
+
+cv.addEventListener("pointermove", (e) => {
+  const r = cv.getBoundingClientRect();
+  const px = e.clientX - r.left, py = e.clientY - r.top;
+  const [wx, wy] = s2w(px, py);
+  document.getElementById("hx").textContent = wx.toFixed(2);
+  document.getElementById("hy").textContent = wy.toFixed(2);
+
+  if (!drag) { cv.style.cursor = hitPoint(px, py) ? "pointer" : "crosshair"; return; }
+  if (Math.abs(px - drag.px) + Math.abs(py - drag.py) > 3) moved = true;
+
+  if (drag.mode === "pan") {
+    state.view.ox = drag.ox + (px - drag.px);
+    state.view.oy = drag.oy + (py - drag.py);
+    draw();
+  } else if (drag.mode === "point") {
+    const p = state.points.find(q => q.id === drag.id);
+    if (!p) return;
+    const w = s2w(px, py);
+    p.x = Math.max(-0.5, Math.min(F + 0.5, snap(w[0])));
+    p.y = Math.max(-0.5, Math.min(F + 0.5, snap(w[1])));
+    draw(); syncPanels(true);
+  }
+});
+
+cv.addEventListener("pointerup", (e) => {
+  const r = cv.getBoundingClientRect();
+  const px = e.clientX - r.left, py = e.clientY - r.top;
+  if (drag && drag.mode === "point" && !moved) {
+    // 单击点 = 追加到路线
+    appendRoute(drag.id);
+  }
+  drag = null;
+  draw();
+});
+
+cv.addEventListener("dblclick", (e) => {
+  // 双击空白 = 新建点
+  const r = cv.getBoundingClientRect();
+  const [wx, wy] = s2w(e.clientX - r.left, e.clientY - r.top);
+  if (hitPoint(e.clientX - r.left, e.clientY - r.top)) return;
+  addPoint(snap(wx), snap(wy));
+});
+
+cv.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  const r = cv.getBoundingClientRect();
+  const hit = hitPoint(e.clientX - r.left, e.clientY - r.top);
+  if (!hit) return;
+  if (hit.fixed) { toast("预置点不能删，可以拖动改位置"); return; }
+  state.points = state.points.filter(p => p.id !== hit.id);
+  state.route = state.route.filter(id => id !== hit.id);
+  if (state.sel === hit.id) state.sel = null;
+  syncPanels(); draw();
+});
+
+cv.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const r = cv.getBoundingClientRect();
+  zoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.12 : 1 / 1.12);
+}, {passive: false});
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { state.sel = null; syncPanels(); draw(); }
+  if (e.key === "Delete" && state.sel) {
+    const p = state.points.find(q => q.id === state.sel);
+    if (p && !p.fixed) {
+      state.points = state.points.filter(q => q.id !== p.id);
+      state.route = state.route.filter(id => id !== p.id);
+      state.sel = null; syncPanels(); draw();
+    }
+  }
+  if (e.key === "g" || e.key === "G") { state.grid = !state.grid; document.getElementById("cbGrid").checked = state.grid; draw(); }
+});
+
+/* =========================================================================
+   6. 面板与数据
+   ========================================================================= */
+const $ = id => document.getElementById(id);
+
+function addPoint(x, y, name) {
+  const p = {
+    id: "p" + (nextId++),
+    name: name || ("P" + (state.points.length + 1)),
+    x, y, color: "#9aa4b8", fixed: false,
+  };
+  state.points.push(p);
+  state.sel = p.id;
+  syncPanels(); draw();
+  return p;
+}
+function appendRoute(id) {
+  state.route.push(id);
+  syncPanels(); draw();
+}
+
+function routePts() { return state.route.map(id => state.points.find(p => p.id === id)).filter(Boolean); }
+function routeLen() {
+  const r = routePts();
+  let d = 0;
+  for (let i = 1; i < r.length; i++) d += Math.hypot(r[i].x - r[i - 1].x, r[i].y - r[i - 1].y);
+  return d;
+}
+
+function syncPanels(renderLists = true) {
+  const r = routePts();
+  const len = routeLen();
+  $("statLen").textContent = len.toFixed(2);
+  $("statEta").textContent = (len / Math.max(0.02, state.speed)).toFixed(1);
+  $("spdLbl").textContent = state.speed.toFixed(2);
+  $("routeCount").textContent = r.length + " 点";
+  $("ptCount").textContent = state.points.length;
+
+  if (renderLists) {
+    $("routeList").innerHTML = r.map((p, i) => `
+      <li data-route="${i}">
+        <span class="dot" style="background:${p.color}"></span>
+        <span class="nm">${i + 1}. ${esc(p.name)}</span>
+        <span class="xy">${p.x.toFixed(2)}, ${p.y.toFixed(2)}</span>
+        <button class="x" data-del-route="${i}" title="从路线移除">×</button>
+      </li>`).join("") || `<li class="hint" style="cursor:default">点画布上的点，依次加入路线</li>`;
+
+    const f = ($("filter").value || "").toLowerCase();
+    const list = state.points.filter(p => !f || p.name.toLowerCase().includes(f));
+    $("ptList").innerHTML = list.map(p => `
+      <li data-pt="${p.id}" class="${state.sel === p.id ? "sel" : ""}">
+        <span class="dot" style="background:${p.color}"></span>
+        <span class="nm">${esc(p.name)}</span>
+        <span class="xy">${p.x.toFixed(2)}, ${p.y.toFixed(2)}</span>
+        <span class="tag">${p.fixed ? "预置" : "自建"}</span>
+      </li>`).join("");
+  }
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+
+document.addEventListener("click", (e) => {
+  const delR = e.target.closest("[data-del-route]");
+  if (delR) {
+    state.route.splice(Number(delR.dataset.delRoute), 1);
+    syncPanels(); draw(); return;
+  }
+  const ptRow = e.target.closest("[data-pt]");
+  if (ptRow) {
+    state.sel = ptRow.dataset.pt;
+    syncPanels(); draw();
+    const p = state.points.find(q => q.id === state.sel);
+    if (p) centerOn(p.x, p.y, false);
+    return;
+  }
+  const rRow = e.target.closest("[data-route]");
+  if (rRow) {
+    const p = routePts()[Number(rRow.dataset.route)];
+    if (p) { state.sel = p.id; centerOn(p.x, p.y, false); syncPanels(); draw(); }
+  }
+});
+
+function centerOn(x, y, animate) {
+  state.view.ox = W / 2 - x * state.view.s;
+  state.view.oy = H / 2 + y * state.view.s;
+  draw();
+}
+
+$("btnClearRoute").onclick = () => { state.route = []; syncPanels(); draw(); };
+$("btnReverse").onclick = () => { state.route.reverse(); syncPanels(); draw(); };
+$("btnFromBR").onclick = () => {
+  state.route = [];
+  const br = state.points.find(p => p.name === "BR");
+  if (br) { state.route = [br.id]; state.sel = br.id; centerOn(br.x, br.y, false); }
+  syncPanels(); draw();
+  toast("路线起点设为 BR (10.65, 0.35)");
+};
+$("btnAddHere").onclick = () => {
+  const [wx, wy] = s2w(W / 2, H / 2);
+  addPoint(snap(wx), snap(wy));
+};
+$("btnDeletePoint").onclick = () => {
+  const p = state.points.find(q => q.id === state.sel);
+  if (!p) { toast("先选一个点"); return; }
+  if (p.fixed) { toast("预置点不能删，可以拖动改位置"); return; }
+  state.points = state.points.filter(q => q.id !== p.id);
+  state.route = state.route.filter(id => id !== p.id);
+  state.sel = null; syncPanels(); draw();
+};
+$("snapIn").onchange = (e) => { state.snap = Math.max(0, Number(e.target.value) || 0); };
+$("speedIn").onchange = (e) => { state.speed = Math.max(0.02, Number(e.target.value) || 0.15); syncPanels(); };
+$("filter").oninput = () => syncPanels();
+
+for (const [id, key] of [["cbGrid","grid"],["cbNames","names"],["cbZones","zones"],["cbHeights","heights"],["cbSegs","segs"],["cbArrows","arrows"]]) {
+  $(id).onchange = (e) => { state[key] = e.target.checked; draw(); };
+}
+
+/* 导出 */
+function exportData() {
+  const pts = {};
+  for (const p of state.points) {
+    let n = p.name, k = 2;
+    while (pts[n]) n = p.name + "_" + (k++);
+    pts[n] = [Number(p.x.toFixed(3)), Number(p.y.toFixed(3))];
+  }
+  const r = routePts();
+  return {
+    frame: "world (m): 原点红队角, +x 红→蓝, +y 南→Mustika, z 向上",
+    source: "Appendix V1.1 · docs/field-planner.html",
+    points: pts,
+    route: r.map(p => p.name),
+    legs: r.slice(1).map((p, i) => ({
+      from: r[i].name, to: p.name,
+      dist: Number(Math.hypot(p.x - r[i].x, p.y - r[i].y).toFixed(3)),
+    })),
+    total_m: Number(routeLen().toFixed(3)),
+    speed_mps: state.speed,
+    eta_s: Number((routeLen() / Math.max(0.02, state.speed)).toFixed(1)),
+  };
+}
+
+$("btnJson").onclick = async () => {
+  const s = JSON.stringify(exportData(), null, 2);
+  $("io").value = s;
+  try { await navigator.clipboard.writeText(s); toast("JSON 已复制"); }
+  catch { toast("已写入下方文本框（浏览器不给剪贴板）"); }
+};
+
+function demoRoute(kind) {
+  state.route = [];
+  const br = state.points.find(p => p.name === "BR");
+  if (br) state.route.push(br.id);
+  const wps = kind === "l2"
+    // BR → 南侧绕行 → 梯道(楼梯) → TA → 下坡到 L1 北侧 → 走 L1 共享区开口 → L2
+    ? [[10.40, 1.20], [6.30, 1.20], [1.20, 1.20], [1.20, 3.40], [2.00, 4.20], [2.00, 8.60], [5.50, 8.60], [5.50, 7.60], [5.50, 6.00]]
+    : [[10.40, 1.20], [6.30, 1.20], [1.20, 1.20], [1.20, 3.40], [2.00, 4.20]];
+  wps.forEach(([x, y], i) => {
+    const p = addPoint(x, y, (kind === "l2" ? "D" : "W") + (i + 1));
+    state.route.push(p.id);
+  });
+  draw(); syncPanels(true); save();
+  toast(`示例路线 ${state.route.length} 个点：可直接拖动改点、点表格"删除"删段`);
+}
+$("btnDemo").onclick = () => demoRoute("l2");
+$("btnDemo2").onclick = () => demoRoute("south");
+$("btnCpp").onclick = async () => {
+  const r = routePts();
+  let s = "// 由 docs/field-planner.html 生成 —— 直接贴进 Map/map.h 的 point_map 初始化\n";
+  s += "// 坐标：米，原点红队角，+x 红→蓝，+y 南→Mustika\n";
+  for (const p of state.points) {
+    s += `point_map["${p.name}"] = Location{${p.x.toFixed(3)}f, ${p.y.toFixed(3)}f};\n`;
+  }
+  if (r.length > 1) {
+    s += "\n// 路线（按执行顺序）\n// " + r.map(p => p.name).join(" → ") + "\n";
+    s += "// 总长 " + routeLen().toFixed(2) + " m，@ " + state.speed.toFixed(2) + " m/s ≈ " +
+         (routeLen() / Math.max(0.02, state.speed)).toFixed(1) + " s\n";
+  }
+  $("io").value = s;
+  try { await navigator.clipboard.writeText(s); toast("C++ 片段已复制"); }
+  catch { toast("已写入下方文本框"); }
+};
+
+$("btnDownload").onclick = () => {
+  const blob = new Blob([JSON.stringify(exportData(), null, 2)], {type: "application/json"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "robocon2027_route.json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast("已下载 robocon2027_route.json");
+};
+
+$("btnLoad").onclick = () => {
+  try {
+    const d = JSON.parse($("io").value);
+    if (!d.points) throw new Error("没有 points 字段");
+    state.points = [];
+    let i = 0;
+    for (const [name, xy] of Object.entries(d.points)) {
+      const isPreset = DEFAULT_POINTS.some(p => p.name === name);
+      state.points.push({
+        id: "p" + (nextId++), name,
+        x: Number(xy[0]), y: Number(xy[1]),
+        color: isPreset ? (DEFAULT_POINTS.find(p => p.name === name).color) : "#9aa4b8",
+        fixed: isPreset,
+      });
+    }
+    state.route = (d.route || []).map(n => {
+      const p = state.points.find(q => q.name === n);
+      return p ? p.id : null;
+    }).filter(Boolean);
+    state.sel = null;
+    syncPanels(); draw();
+    toast("已导入 " + state.points.length + " 个点");
+  } catch (err) {
+    toast("导入失败：" + err.message);
+  }
+};
+
+function save() {
+  try { localStorage.setItem("rc27_planner", JSON.stringify(exportData())); return true; }
+  catch (e) { return false; }
+}
+$("btnSave").onclick = () => {
+  toast(save() ? "已存到浏览器（下次打开自动恢复）" : "浏览器不让写 localStorage（无痕/权限），导 JSON 存盘吧");
+};
+$("btnReset").onclick = () => {
+  state.points = DEFAULT_POINTS.map((p, i) => ({...p, id: "p" + i, fixed: true}));
+  nextId = state.points.length;
+  state.route = []; state.sel = null;
+  syncPanels(); draw();
+  toast("已恢复默认点位");
+};
+
+let toastTimer = null;
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg; t.classList.add("on");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("on"), 1800);
+}
+
+/* 启动 */
+function boot() {
+  resize();
+  fitView();
+  const saved = localStorage.getItem("rc27_planner");
+  if (saved) {
+    try {
+      const d = JSON.parse(saved);
+      if (d.points) { $("io").value = saved; $("btnLoad").click(); }
+    } catch {}
+  }
+  syncPanels();
+  draw();
+  if (location.hash === "#demo") demoRoute("south");
+  if (location.hash === "#demo2") demoRoute("l2");
+  window.addEventListener("resize", () => { resize(); });
+}
+boot();
+</script>
+</body>
+</html>

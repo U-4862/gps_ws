@@ -1,4 +1,8 @@
 <root BTCPP_format="4" main_tree_to_execute="MainTree">
     <BehaviorTree ID="MainTree">
+         <Sequense>
+             <TimedFollowPath path="tst_path_3" speed = "0.26" timeout_ms = "30000" arrive_tol= "0.15" />
+
+         </Sequense>
     </BehaviorTree>
 </root>

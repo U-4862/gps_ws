@@ -3,14 +3,14 @@
 This file provides guidance to Codex (claude.ai/code) when working with code in this repository.
 
 
-***不要修改我的Gps_node.cpp!!!!!!!!! ***
-
-> 2026-12-12 更新：上一条历史警告已被下方“修改边界”取代，按下方执行。
 
 ## 修改边界（2026-12-12 用户确认）
 
-- **实现改动只允许写 `src/gps/src/Gps_node.cpp`（大写 `G`）**；旧 `src/gps/src/gps_node.cpp`（小写 `g`）只读参考，不改。
-- 需要复用的旧逻辑（`TimedVelocityAction`、`MoveToLocation`、`GrabKFS`、`AvoidKFS` 等）先在旧文件里读懂，再在 `Gps_node.cpp` 里重写。
+
+***不要修改我的Gps_node.cpp!!!!!!!!! ***
+- **实现改动不允许写 `src/gps/src/Gps_node.cpp`（大写 `G`）**；旧 `src/gps/src/gps_node.cpp`（小写 `g`）只读参考，不改。
+- 需要复用的旧逻辑（`TimedVelocityAction`、`MoveToLocation`、`GrabKFS`、`AvoidKFS` 等）先在旧文件里读懂，
+- 再给方案
 - 不要为了接线去改旧 `gps_node.cpp` 或 `src/gps/tree.xml`；行为树/时间状态机在 `Gps_node.cpp` 内实现。如果确实必须动这些文件，先停下来向用户确认，不得擅自修改。
 - 本规则优先于其它文档里的实现建议。
 
@@ -22,12 +22,23 @@ This file provides guidance to Codex (claude.ai/code) when working with code in 
 
 用户可能会更换多个AGENT CoWorker 软件，动手前默认询问并查询现有的multi agent 环境
 
+注意/tmp/ 中的真实数据 在/home/w/projects/projects/tmp_data 复制一份
+
 ## 相关工作空间
 
 - **slam_ws** (`/home/w/slam_ws`) — SLAM 建图和回环检测工作空间
   - 包含 `slam_bridge` 包，用于运行 slam_toolbox 和点云到激光扫描的转换
   - 地图保存目录：`/home/w/slam_ws/maps/`（目前为空）
   - 配置文件：`src/slam_bridge/config/slam_toolbox_params.yaml`
+
+- **lower_ws** (`/home/w/projects/projects/lower_ws`) — **下位机（底盘）固件**工作区
+  - 当前唯一工程：`lower_ws/dm_demo`（STM32 + FDCAN，CubeMX `R1.ioc` + Keil `MDK-ARM/R1.uvprojx`，达妙 DM-MC-Board02 电机开发板）
+  - 代码分层：`app/`（`chassis_control`、`uper_control`、`path`、`fdcan_it`、`usart_it`、`my_main`）、`app_lib/`（`path_lib`、`uper_lib`）、`bsp/`、`Core/`、`Drivers/`、`Middlewares/`
+  - **通信协议真相源在固件侧**：`lower_ws/dm_demo/doc/底盘小电脑通信协议_v1.0.md`（另有 IMU 帧 `底盘小电脑_IMU数据帧_v1.0.md`、生成脚本 `build_protocol_*.py`、`.docx/.txt` 同版本）
+    - 已定义：上位机→底盘 30 字节帧（`0xFF` 头 / `0xFE` 尾 / 27 字节累加和）；底盘→上位机 **上电 4 字节初始化帧** + **每收一帧回 5 字节包** `AA <计数低> <计数高> <校验> BB`（校验 = `[1]+[2]` 取低 8 位）
+    - 也就是说本文档「待办」里“新协议上行帧待定”**协议本身已有定义**，缺的是 `gps_ws` 侧实现；落地前先与固件当前版本核对计数帧与初始化帧的实际行为
+  - 独立 git 仓库（`origin` → `ZihanZhang114514/dm_demo`），与 `gps_ws` 无共享构建；**默认只读参考**，要改固件先单独确认，不要在 `gps_ws` 任务里顺手改
+  - 迁移清单：`lower_ws/dm_demo/迁移到TR工程_清单.md`（把本工程功能搬到 TR 工程的步骤，含 3508 角度环、CAN2 分支接线）
 
 
 
