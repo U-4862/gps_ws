@@ -217,6 +217,37 @@ gate_live() {
     # 读回 Publisher count: 0（实测与 topic echo 结果矛盾）。odom 是否就绪统一由
     # 下面的 gate_anchor 判（topic echo --once 有等待语义）。
 
+    # 3b) 单源 gate：/Odometry 允许的发布者数量 == 1
+    #     为什么要它：两套 FAST_LIO 会各发一份 /Odometry，频率都是 10 Hz，
+    #     能骗过 topic_hz（第 2 段）与 odom 新鲜度（第 5 段），但两套坐标系
+    #     锚定在不同时刻 → 控制器位姿跳变 → 599 帧全零 / 方向乱 / 顶墙。
+    #     2026-12-13 实测：双源并存期间所有跑测数据全部作废。
+    #     判据取舍：>=2 是硬错（真实两个发布者，不会假阳性）；
+    #               ==0 可能只是发现延迟，不判死，交给 gate_anchor 用
+    #               topic echo --once 的等待语义去判（见第 3 段注释）。
+    local pubs="" _i
+    for _i in $(seq 1 20); do
+        pubs=$(timeout 3 ros2 topic info "$ODOM_TOPIC" 2>/dev/null \
+               | sed -n 's/.*Publisher count:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)
+        case "${pubs:-}" in
+            ''|*[!0-9]*) sleep 0.5; continue ;;
+        esac
+        [ "$pubs" -ge 2 ] && break      # 抓到双源，立刻停
+        [ "$pubs" -eq 1 ] && break      # 单源，通过
+        sleep 0.5                        # 0：可能是发现延迟，再等
+    done
+    if [ "${pubs:-0}" -ge 2 ] 2>/dev/null; then
+        bad "$ODOM_TOPIC 有 $pubs 个发布者（应为 1）—— 双 FAST_LIO 会污染位姿，拒绝起跑"
+        say "${C_D}    → 谁在发：ros2 topic info $ODOM_TOPIC -v | grep -E 'Node name|Endpoint'${C_0}"
+        say "${C_D}    → 成因：不同终端 source 了不同 fast_lio install（counter/con_ws vs 其它副本）${C_0}"
+        say "${C_D}    → 处置：停掉多余那套，只留一套；本机 /home/w/fastlio 已于 2026-12-14 移除${C_0}"
+        fail=1
+    elif [ "${pubs:-0}" -eq 1 ]; then
+        ok "$ODOM_TOPIC 单源（1 个发布者）"
+    else
+        warn "$ODOM_TOPIC 10 s 内没读到发布者数（pubs=${pubs:-空}）—— 交给锚点 gate 继续判"
+    fi
+
     # 4) 锚点 gate：路径首点是场地坐标，odom 原点是上电位姿
     if ! gate_anchor; then fail=1; fi
 

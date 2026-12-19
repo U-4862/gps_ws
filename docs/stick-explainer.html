@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>为什么协议里要有 stick（摇杆量）· 前端讲解</title>
+<style>
+  :root {
+    --bg: #0b1117;
+    --panel: #111b23;
+    --panel-2: #16232d;
+    --line: #22323f;
+    --text: #e7f0f5;
+    --muted: #8ba0ae;
+    --green: #4ade80;
+    --blue: #60a5fa;
+    --orange: #fbbf24;
+    --red: #f87171;
+    --mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    color: var(--text);
+    background:
+      radial-gradient(1100px 560px at 14% -8%, rgba(74, 222, 128, .12), transparent 60%),
+      radial-gradient(900px 500px at 100% 0%, rgba(96, 165, 250, .10), transparent 55%),
+      var(--bg);
+    font-family: "Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    min-height: 100vh;
+  }
+  header { padding: 22px 28px 8px; }
+  .eyebrow {
+    color: var(--green);
+    font-size: 11px;
+    letter-spacing: .18em;
+    text-transform: uppercase;
+    font-weight: 700;
+  }
+  h1 { margin: 6px 0 5px; font-size: clamp(21px, 2.2vw, 28px); letter-spacing: -.02em; line-height: 1.25; }
+  header p { margin: 0; max-width: 980px; color: var(--muted); font-size: 13px; line-height: 1.65; }
+  main { padding: 14px 28px 34px; display: grid; gap: 14px; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; }
+  @media (max-width: 980px) { main { grid-template-columns: minmax(0, 1fr); } }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .card h2 { margin: 0 0 4px; font-size: 14px; font-weight: 700; letter-spacing: .01em; }
+  .card .sub { margin: 0 0 12px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+  .span2 { grid-column: 1 / -1; }
+
+  /* ---- control chain ---- */
+  .chain { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+  .src { display: flex; flex-direction: column; gap: 8px; flex: 0 0 auto; }
+  .node {
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    border-radius: 8px;
+    padding: 8px 10px;
+    line-height: 1.45;
+    min-width: 118px;
+  }
+  .node b { display: block; font-size: 12px; }
+  .node span { color: var(--muted); font-size: 11px; }
+  .node.key { border-color: rgba(74, 222, 128, .45); box-shadow: 0 0 0 1px rgba(74, 222, 128, .12) inset; }
+  .node.key b { color: var(--green); }
+  .node.bc { border-color: rgba(96, 165, 250, .35); }
+  .arrow { color: var(--muted); font-size: 16px; padding: 0 2px; }
+  .col { display: flex; flex-direction: column; gap: 8px; }
+  .merge { display: flex; flex-direction: column; gap: 4px; align-items: center; }
+  .merge small { color: var(--muted); font-size: 10px; text-align: center; line-height: 1.4; }
+  .backline { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); color: var(--muted); font-size: 11px; line-height: 1.6; }
+  .backline b { color: var(--orange); font-weight: 600; }
+
+  /* ---- interactive ---- */
+  .row { display: grid; grid-template-columns: 118px 1fr 86px; align-items: center; gap: 10px; margin: 10px 0; font-size: 12px; }
+  .row label { color: var(--muted); }
+  .row output { font-family: var(--mono); text-align: right; font-size: 13px; color: var(--text); }
+  input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 22px; background: transparent; }
+  input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 4px; background: var(--line); }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border-radius: 50%; background: var(--green); border: none; }
+  input[type=range]::-moz-range-track { height: 4px; border-radius: 4px; background: var(--line); }
+  input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--green); border: none; }
+
+  .track-wrap { margin: 14px 0 6px; }
+  .track { position: relative; height: 26px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--line); overflow: hidden; }
+  .track .live { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: linear-gradient(90deg, rgba(74,222,128,.10), rgba(74,222,128,.38)); }
+  .track .dz { position: absolute; left: 0; top: 0; bottom: 0; background: repeating-linear-gradient(45deg, rgba(248,113,113,.22) 0 4px, rgba(248,113,113,.08) 4px 8px); border-right: 1px dashed rgba(248,113,113,.7); }
+  .track .marker { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--green); }
+  .scale { position: relative; height: 16px; font-family: var(--mono); font-size: 10px; color: var(--muted); }
+  .scale span { position: absolute; transform: translateX(-50%); }
+  .scale .dzlbl { color: var(--red); }
+
+  .kv { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+  .kv .cell { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .kv .cell em { display: block; font-style: normal; color: var(--muted); font-size: 10px; letter-spacing: .06em; }
+  .kv .cell b { display: block; font-family: var(--mono); font-size: 16px; margin-top: 2px; }
+  .kv .cell small { color: var(--muted); font-size: 10px; }
+  .warn { color: var(--orange); }
+  .bad { color: var(--red); }
+  .ok { color: var(--green); }
+
+  .toggle { display: inline-flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; }
+  .toggle input { accent-color: var(--orange); }
+  .toggle b { color: var(--text); font-weight: 600; }
+  .jumpnote { margin-top: 8px; font-size: 11px; color: var(--muted); line-height: 1.6; }
+  .jumpnote code { font-family: var(--mono); color: var(--orange); }
+
+  /* ---- frame bytes ---- */
+  .frame { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 10px; }
+  .byte {
+    font-family: var(--mono); font-size: 11px; padding: 4px 5px; border-radius: 4px;
+    border: 1px solid var(--line); background: var(--panel-2); color: var(--muted);
+  }
+  .byte.xy { border-color: rgba(74,222,128,.5); color: var(--green); }
+  .byte.z { border-color: rgba(96,165,250,.5); color: var(--blue); }
+  .byte.f { border-color: rgba(139,160,174,.4); color: var(--text); }
+  .legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; font-size: 11px; color: var(--muted); }
+  .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+
+  /* ---- lists ---- */
+  .reasons, .costs { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+  .reasons li, .costs li { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; font-size: 12px; line-height: 1.65; }
+  .reasons b { color: var(--green); }
+  .costs b { color: var(--orange); }
+  .costs li.bad b { color: var(--red); }
+  .verdict { border-left: 3px solid var(--green); padding: 8px 12px; background: rgba(74,222,128,.06); border-radius: 0 8px 8px 0; font-size: 12px; line-height: 1.7; }
+  .verdict b { color: var(--green); }
+  footer { padding: 0 28px 28px; color: var(--muted); font-size: 11px; line-height: 1.8; }
+  footer code { font-family: var(--mono); color: var(--text); }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="eyebrow">protocol layer · stick ±150</div>
+  <h1>为什么协议里要有 stick（摇杆量）</h1>
+  <p>
+    stick 不是物理量，是<b>遥控器摇杆位置的数字化</b>。协议里放它，是为了让「手里的遥控器」和「上位机的速度指令」
+    进同一个入口；代价是速度标定这件事被推到了上位机。下面拆开看，顺手拖一拖。
+  </p>
+</header>
+
+<main>
+  <section class="card span2">
+    <h2>一、一个入口，两种来源</h2>
+    <p class="sub">下位机把 SBUS 遥控器通道和小电脑帧当成同一种「摇杆量」。所以手控切自主只换输入源，不换控制器。</p>
+    <div class="chain">
+      <div class="src">
+        <div class="node bc"><b>SBUS 遥控器</b><span>通道值 · 手控</span></div>
+        <div class="node bc"><b>上位机 / 路径跟踪</b><span>世界速度 → 旋转 Δ → 死区补偿</span></div>
+      </div>
+      <div class="merge"><span class="arrow">→</span><small>写进同一种值</small></div>
+      <div class="node key"><b>stick  x / y / z</b><span>±150，油门位置</span></div>
+      <span class="arrow">→</span>
+      <div class="node"><b>固件 × 增益</b><span>轮径 / 减速比 / 舵角 / 麦轮解算 / 快慢档</span></div>
+      <span class="arrow">→</span>
+      <div class="node"><b>四轮轮速</b><span>轮速指令队列</span></div>
+    </div>
+    <div class="backline">
+      <b>200 ms 无新帧 → 回落遥控器。</b>同一个入口、同一种量，所以切换时没有单位跳变，也不需要在固件里做两套控制逻辑。
+    </div>
+  </section>
+
+  <section class="card span2">
+    <h2>二、拖一拖：速度和 stick 是仿射关系，不是比例</h2>
+    <p class="sub">
+      实测（4 s 稳态拟合）<code>v = 0.010473·s − 0.1143</code>，即 <b>k = 95.5 stick/(m/s)</b>、<b>死区 = 10.9 stick</b>。
+      上位机 <code>world_vel_to_stick()</code> 做的就是反解：<code>s = v·95.5 + 10.9</code>，再钳到 ±150。
+    </p>
+
+    <div class="row">
+      <label for="v">指令速度 v（m/s）</label>
+      <input id="v" type="range" min="-1.6" max="1.6" step="0.005" value="0.15">
+      <output id="vOut">+0.150</output>
+    </div>
+    <div class="row">
+      <label for="s">下发 stick</label>
+      <input id="s" type="range" min="-150" max="150" step="0.1" value="25.2">
+      <output id="sOut">+25.2</output>
+    </div>
+
+    <div class="track-wrap">
+      <div class="track" id="track">
+        <div class="live" id="live"></div>
+        <div class="dz" id="dzband"></div>
+        <div class="marker" id="marker"></div>
+      </div>
+      <div class="scale">
+        <span style="left:0">0</span>
+        <span class="dzlbl" id="dzlabel" style="left:7.27%">10.9 死区</span>
+        <span style="left:50%">75</span>
+        <span style="left:100%">150</span>
+      </div>
+    </div>
+    <div class="kv">
+      <div class="cell"><em>发出的 stick</em><b id="cStick">+25.2</b><small>底盘系，x/y 分量</small></div>
+      <div class="cell"><em>按标定反算的车速</em><b id="cVel" class="ok">0.150 m/s</b><small>stick_to_world_vel()</small></div>
+      <div class="cell"><em>占满量程</em><b id="cPct">16.8%</b><small>150 stick ≈ 1.46 m/s（外推）</small></div>
+    </div>
+
+    <label class="toggle">
+      <input type="checkbox" id="oldAssump">
+      <span>换成<b>旧假设</b> 40 stick/(m/s)（代码里的 <code>3.75 m/s</code> 满量程）算一遍 —— 看 0.15 m/s 会怎样</span>
+    </label>
+
+    <div class="jumpnote">
+      <b>注意零速那一跳：</b><code>v = 0</code> 时 stick 必须发 0；<code>v = 0.001</code> 时因为死区补偿会直接跳到 <code>≈11.0</code>。
+      「0 到 10.9」之间没有可用的 stick 值 —— 这正是摇杆软死区的位置，上位机是在替固件补这个偏置。
+    </div>
+
+    <div style="margin-top:12px">
+      <div class="legend">
+        <span><i style="background:rgba(74,222,128,.35)"></i>当前量</span>
+        <span><i style="background:rgba(248,113,113,.25)"></i>死区（0 ~ 10.9）</span>
+        <span><i style="background:transparent;border:1px solid var(--line)"></i>有效推力（11 ~ 150）</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>三、它落在报文里的样子</h2>
+    <p class="sub">30 字节定长帧，没有「速度」字段，只有三个 float 的摇杆量。下面按当前滑块实时算帧（小端 float32，累加和校验）。</p>
+    <div class="frame" id="frame"></div>
+    <div class="legend">
+      <span><i style="background:rgba(74,222,128,.5)"></i>x/y 摇杆（4+4）</span>
+      <span><i style="background:rgba(96,165,250,.5)"></i>z（4）</span>
+      <span><i style="background:rgba(139,160,174,.4)"></i>距离/误差/标志/校验/头尾</span>
+    </div>
+    <div class="jumpnote">
+      z 在本仓 <code>make_world_velocity_msg()</code> 里直接透传 <code>wz</code>，不走 <code>world_vel_to_stick()</code>，
+      所以角速度通道目前没有死区补偿；这是代码现状，不是渲染误差。
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>四、为什么必须有：四条理由</h2>
+    <p class="sub">按第一性原理，「入口统一」是它真正的存在理由。</p>
+    <ul class="reasons">
+      <li><b>一个入口两套输入。</b>SBUS 与上位机共用同一套量纲，自主/手控切换无差异，超时回落在固件侧零成本生效。</li>
+      <li><b>机械细节留固件。</b>轮径、减速比、舵角、麦轮解算、CH8 快慢档都在下位机，上位机只给「油门百分比」，不用复制一套运动学逆解。</li>
+      <li><b>死区本来就长在输入侧。</b>摇杆中心的软死区（10.9 stick）只能在指令端补偏置；纯比例把 0.15 m/s 算成 14.3 stick，正好卡在门槛上，补偿后是 25.2。</li>
+      <li><b>人肉联调同一把尺子。</b>手柄试车、串口点动、路径跟踪看到的都是同一组数，现场排障时能用遥控器立刻验证底盘是否健康。</li>
+    </ul>
+  </section>
+
+  <section class="card span2">
+    <h2>五、代价：stick 是固件接口，不是物理量</h2>
+    <p class="sub">它把「速度」这层语义借给了固件，所以固件一变，标定就跟着变。三条真实的坑。</p>
+    <ul class="costs">
+      <li><b>两个真值源。</b>代码曾假设 <code>150 / 3.75 = 40 stick/(m/s)</code>，实测是 <b>95.5</b>，差约 2.4 倍：按 40 算，0.15 m/s → 6 stick，落在死区里，车根本不动（<a href="calibration.md">docs/calibration.md</a>）。现在 <code>kWorldVelFullScale = 1.571</code> 才对齐实测。</li>
+      <li class="bad"><b>增益随固件档位变。</b>CH8 高低档切换会让 <code>scale</code> 翻倍（快档约 63.5 stick/(m/s)），所有黏在 stick 上的标定常量同时失效；快档从未实测（<a href="dm_demo-firmware-review.md">docs/dm_demo-firmware-review.md</a>）。</li>
+      <li><b>语义也会随固件变。</b>新固件里小电脑一在线就关 <code>yaw_hold</code>，z 从「被锁头接管」变成开环角速度：150 stick → 3.53 rad/s ≈ 202°/s。上层以为自己在下「角速度」，实际下的是摇杆。</li>
+    </ul>
+    <div class="verdict" style="margin-top:12px">
+      <b>结论：</b>stick 这一层值得保留 —— 只要「遥控器手控能随时接管」是硬需求，它就是最省的协议抽象。
+      但它该被当成<b>带版本号的固件契约</b>：k、死区、档位、yaw_hold 开关一并冻结并随固件版本对表。
+      若协议重做，更干净的是在 stick 之外再带一个显式单位/标定版本字段，而不是让上位机靠常量猜。
+    </div>
+  </section>
+</main>
+
+<footer>
+  数据来源：<code>src/gps/src/Chassis/SerialChassis.hpp</code>（kStickFullScale=150、kWorldVelFullScale=1.571、kStickDeadzone=10.9、world_vel_to_stick / stick_to_world_vel / make_world_velocity_msg）；
+  <code>docs/calibration.md</code> §1/§3；<code>docs/dm_demo-firmware-review.md</code> P0-3；<code>docs/calibration-speed.md</code>。
+  页面为纯静态自包含文件，零依赖。
+</footer>
+
+<script>
+(() => {
+  const FULL = 150, DZ = 10.9, KFULL = 1.571;
+  const K = FULL / KFULL;            // 95.48 stick/(m/s)
+  const K_OLD = 40;                  // 旧假设：150 / 3.75
+  const $ = id => document.getElementById(id);
+
+  const vEl = $("v"), sEl = $("s"), oldEl = $("oldAssump");
+  let v = 0.15, s = 25.2;
+
+  const v2s = (v, useOld) => {
+    if (Math.abs(v) < 1e-6) return 0;
+    if (useOld) {
+      const m = Math.min(Math.abs(v) * K_OLD, FULL);
+      return Math.sign(v) * m;
+    }
+    const m = Math.min(Math.abs(v) * K + DZ, FULL);
+    return Math.sign(v) * m;
+  };
+  const s2v = (s) => {
+    const m = Math.abs(s);
+    if (m <= DZ) return 0;
+    return Math.sign(s) * (m - DZ) / K;
+  };
+  const fmt = (x, n) => (x >= 0 ? "+" : "") + x.toFixed(n);
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+
+  function render() {
+    const useOld = oldEl.checked;
+    // 回写滑块（保留用户正在拖的那个方向的输入）
+    if (document.activeElement === sEl) {
+      s = parseFloat(sEl.value);
+      v = useOld ? (s / K_OLD) : s2v(s);
+      vEl.value = clamp(v, -1.6, 1.6).toFixed(3);
+    } else {
+      v = parseFloat(vEl.value);
+      s = v2s(v, useOld);
+      sEl.value = s.toFixed(1);
+    }
+
+    $("vOut").textContent = fmt(v, 3);
+    $("sOut").textContent = fmt(s, 1);
+    $("cStick").textContent = fmt(s, 1);
+    $("cPct").textContent = (Math.abs(s) / FULL * 100).toFixed(1) + "%";
+
+    const back = s2v(s);
+    const cVel = $("cVel");
+    cVel.textContent = (Math.abs(s) <= DZ ? "0.000" : fmt(back, 3)) + " m/s";
+    cVel.className = (Math.abs(s) <= DZ && Math.abs(v) >= 1e-6) ? "bad" : "ok";
+
+    // 数轴（幅值）
+    const mag = Math.abs(s);
+    const pct = pctOf(mag);
+    $("marker").style.left = "calc(" + pct + "% - 1px)";
+    $("live").style.width = pct + "%";
+    $("dzlabel").style.left = pctOf(DZ) + "%";
+
+    renderFrame(s, useOld ? 0 : v);
+  }
+
+  const pctOf = mag => (mag / FULL * 100);
+
+  function renderFrame(stick, _v) {
+    const buf = new ArrayBuffer(30);
+    const dv = new DataView(buf);
+    const u8 = new Uint8Array(buf);
+    u8[0] = 0xFF;
+    dv.setFloat32(1, stick, true);      // x
+    dv.setFloat32(5, 0, true);          // y
+    dv.setFloat32(9, 0, true);          // z
+    dv.setFloat32(13, 0, true);         // translation_distance
+    dv.setFloat32(17, 0, true);         // high_err
+    dv.setFloat32(21, 0, true);         // front_err
+    u8[25] = 0;                         // route_flag
+    u8[26] = 0;                         // transmit_block_flag
+    u8[27] = 0;                         // error_flag
+    let sum = 0;
+    for (let i = 1; i <= 27; i++) sum += u8[i];
+    u8[28] = sum & 0xFF;                // 累加和
+    u8[29] = 0xFE;
+
+    const el = $("frame");
+    el.textContent = "";
+    for (let i = 0; i < 30; i++) {
+      const d = document.createElement("div");
+      let cls = "byte";
+      if (i >= 1 && i <= 8) cls += " xy";
+      else if (i >= 9 && i <= 12) cls += " z";
+      else if (i === 0 || i === 28 || i === 29) cls += " f";
+      d.className = cls;
+      d.textContent = u8[i].toString(16).padStart(2, "0").toUpperCase();
+      d.title = "byte[" + i + "]";
+      el.appendChild(d);
+    }
+  }
+
+  vEl.addEventListener("input", () => { v = parseFloat(vEl.value); render(); });
+  sEl.addEventListener("input", () => { s = parseFloat(sEl.value); render(); });
+  oldEl.addEventListener("change", () => { s = v2s(parseFloat(vEl.value), oldEl.checked); render(); });
+  // 失焦后方向重置：保证下一次拖 v 时 v 是权威输入
+  vEl.addEventListener("pointerdown", () => { vEl.dataset.drag = "1"; });
+  sEl.addEventListener("pointerdown", () => { sEl.dataset.drag = "1"; });
+
+  render();
+})();
+</script>
+</body>
+</html>

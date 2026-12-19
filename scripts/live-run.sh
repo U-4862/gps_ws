@@ -77,7 +77,7 @@ trap cleanup EXIT INT TERM
 set +u
 source /opt/ros/humble/setup.bash              >/dev/null 2>&1
 source /home/w/ws_livox/install/setup.bash     >/dev/null 2>&1
-source /home/w/fastlio/install/setup.bash      >/dev/null 2>&1   # env.sh 故意不含它，必须手加
+source /home/w/counter/con_ws/install/setup.bash >/dev/null 2>&1   # fast_lio 来源：与 env.sh 同源（原 /home/w/fastlio 已于 2026-12-14 删除，避免同名包双份）
 set -u
 
 topic_pubs() {

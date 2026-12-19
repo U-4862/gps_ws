@@ -43,12 +43,12 @@ struct SensorSnapshot {
  * 将 ros 驱动的感知层独立封装出来
  */
 
-class Sensor : public rclcpp::Node
-{
-public:
-    explicit Sensor(
-        const std::string& radar_odom = "/Odometry",
-        const std::string& radar_imu = "/livox/imu");
+    class Sensor : public rclcpp::Node
+    {
+    public:
+        explicit Sensor(
+            const std::string& radar_odom = "/Odometry",
+            const std::string& radar_imu = "/livox/imu");
 
     double currentX() const;
     double currentY() const;
