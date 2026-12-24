@@ -141,6 +141,35 @@ scripts/run-tst3.sh --live --archive
 colcon build --packages-select gps --cmake-args -DCMAKE_CXX_COMPILE_COMMANDS=ON
 ```
 
+### arctan 路径闭环（TST_PATH_5，2026-12-19）
+
+> 状态：代码已落地、`colcon build --packages-select gps` 编译通过，**未真机实测**。
+> 开关：`src/gps/src/Gps_node.cpp` 顶部 `#define TST_PATH_5 1`（`TST_PATH_4 0`）。
+> 回滚：`TST_PATH_5 0`、`TST_PATH_4 1`，重新构建；`test_path_4` 原样保留作基线。
+
+- 只写 `src/gps/src/Gps_node.cpp`：`test_path_5()` + 本文件匿名 namespace 的参考点列、投影、控制律。
+  **不动** `PurePursuit` 私有接口、小写 `gps_node.cpp`、`tree.xml`、`CMakeLists.txt`。
+- 参考路径与 `test_path_4` 同一条 arctan（`s1=1.0077 w1=0.0347 s2=2.2737 w2=0.0414 S_END=2.666`），
+  以起步第一帧 `/Odometry` 为原点**只平移不旋转**，按 1 cm 梯形积分成点列（约 268 点）。
+- 控制律（20 Hz，`z=0` 不闭环航向，`delta=0` 与开环同坐标系）：
+  - `s` = 参考点列弧长投影，窗口 `[s_prev−0.30, s_prev+0.50]` 单调约束；
+  - `e` = 有符号横向偏差（>0 在路径左侧）；
+  - `v_t = clamp(1.5·(2.666−s), 0.08, 0.45)`，`v = v_t·t − clamp(1.0·e, ±0.20)·n`，起步 0.3 s 斜坡。
+- **不再用 `START_DELAY` 推 s**：位置由 odom 投影给出，起始蠕行由反馈吸收。
+- 中止/保护：`|e|>0.25 m`、`s` 回退 `>0.10 m`、投影窗口内无参考段、
+  odom 年龄 `>200 ms`（急停等待，连续 `>1 s` 中止）、总超时 20 s → 0.3 s 零帧 + `emergency_stop()`。
+- 到达：`2.666−s < 0.05` 或终点距离 `< 0.05` → 0.3 s 零帧 + 急停，退出码 0；其余中止退出码 1。
+- 控制量日志：`-p ctrl_log:=/path/ctrl.csv`（列 `t_s,x,y,yaw,s_proj,e,vt,vx,vy,stick_x,stick_y,state`）；不传则不写。
+- 用法：`ros2 run gps gps_pp_test --ros-args -p port:=/dev/serial/by-id/<…> -p ctrl_log:=<路径>/ctrl.csv`
+- `world_vel_to_stick` 的 10.9 死区按轴补偿后是仿射线性，**不再额外加死区逻辑**；`|v|<1e-6` 归零由既有实现负责。
+- 验收（先读 `docs/tst4-arctan-run-20261219.md`：那一轮成功只有口述、没有 odom/日志落盘）：
+  1. 同场地同起点，先 `TST_PATH_4` 开环 + bag 录一遍取基线，再 `TST_PATH_5` 闭环 + bag；
+  2. bag 必含 `/livox/lidar,/livox/imu,/Odometry`，同目录落 `run.json`、`ctrl.csv`，归档到
+     `tmp_data/gps_runs/<stamp>_closed/`（见「实测数据保留」）；
+  3. 判据：到达且无中止；`s∈[0.2, 2.47]` 内 `|e|` RMS ≤ 开环基线且 ≤ 0.05 m、max ≤ 0.15 m；
+     终点距离 ≤ 0.10 m；odom 断流时确实停车。
+- 实测后在此补结果；未落盘不得下「闭环更好」的结论。
+
 ### Xbox 手柄监控（示例）
 
 - 低延迟启动：`ros2 launch examples/xbox_joy_demo/joy_demo.launch.py`；GUI：`python3 examples/xbox_joy_demo/example.py`，按 `q` 退出。
