@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# 本地提交前门禁（启用方式：git config core.hooksPath scripts/hooks）
+# 只跑无 ROS / 无硬件的秒级离线套件：协议层 + 闭环 L0/V1 + 语法 + 审计
+set -euo pipefail
+
+WS="$(git rev-parse --show-toplevel)"
+exec "$WS/scripts/run-tests.sh" --quick --filter protocol,closed_loop,static,audit

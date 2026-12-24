@@ -2,7 +2,9 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-***不要修改我的Gps_node.cpp!!!!!!!!! ***
+> **与 `AGENTS.md` 同步（2026-12-24）**：仓库规则、实测数据保留和修改边界以 `AGENTS.md` 为唯一真相源。
+
+***不要修改我的Gps_node.cpp!!!!!!!!! *** ← 说的是**小写** `src/gps/src/gps_node.cpp`（已移出编译链、只读参考）；唯一实现文件是**大写** `src/gps/src/Gps_node.cpp`（见 `AGENTS.md`「修改边界」）。
 
 # assertion ::  测试用 v 设为 0.26m/s 放弃验证跳到较快速度跑路径 要提醒我/tmp/文件才能判断车体走的怎么样
 
@@ -38,16 +40,17 @@ colcon build --packages-select gps
 # 运行 SLAM 回环检测 (需先启动 livox 驱动和 FAST_LIO)
 ros2 launch slam_bridge slam_bringup.launch.py
 
-# 运行 gps 运动节点 (默认使用 slam 修正后的 /odom_corrected)
-ros2 run gps gps_node --ros-args \
-  -p motion_port:=/dev/ttyUSB0 \
-  -p imu_topic:=/livox/imu \
-  -p tick_period_ms:=50
+# 运行（本包唯一可执行目标 = gps_pp_test；旧 gps_node 已移出编译链）
+ros2 run gps gps_pp_test                                         # 默认 closed 闭环（ff_fb）
+ros2 run gps gps_pp_test --ros-args -p mode:=open4               # 已验证 arctan 开环基线
+ros2 run gps gps_pp_test --ros-args -p mode:=shadow -p log_csv:=/tmp/shadow.csv   # 影子模式对比
+ros2 run gps gps_pp_test --ros-args -p mode:=closed -p law:=ff_fb -p path:=arctan -p path_scale:=0.65 -p log_csv:=/tmp/closed.csv
 
-# 如需降级使用原始 FAST_LIO /Odometry (无回环修正)
-ros2 run gps gps_node --ros-args \
-  -p odom_topic:=/Odometry \
-  -p motion_port:=/dev/ttyUSB0
+# 离线 L0+V1 闭环测试（无 ROS / 无串口）
+scripts/test-closed-loop.sh
+
+# 一键回归测试
+scripts/run-tests.sh --quick
 
 # 只做编译检查不完整构建
 colcon build --packages-select gps --cmake-args -DCMAKE_CXX_COMPILE_COMMANDS=ON

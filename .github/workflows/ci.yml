@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main, tst*]
+  pull_request:
+
+jobs:
+  offline-tests:
+    name: L0 + V1 Offline & Audit
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Protocol L0 tests
+        run: bash scripts/test-protocol.sh
+      - name: Closed-loop L0 + V1 SIL tests
+        run: bash scripts/test-closed-loop.sh
+      - name: Static & Consistency audit
+        run: bash scripts/run-tests.sh --quick --filter protocol,closed_loop,static,audit
+
+  ros2-build:
+    name: ROS 2 Humble Build (zero warnings)
+    runs-on: ubuntu-22.04
+    container:
+      image: ros:humble-ros-base
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build gps package
+        shell: bash
+        run: |
+          source /opt/ros/humble/setup.bash
+          colcon build --packages-select gps
+      - name: Run headless gps_pp_test SIL (ideal + realistic)
+        shell: bash
+        run: |
+          source /opt/ros/humble/setup.bash
+          source install/setup.bash
+          bash scripts/test-gpsnode.sh --sim
+          bash scripts/test-gpsnode.sh --sim --realistic

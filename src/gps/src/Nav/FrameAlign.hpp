@@ -2,7 +2,12 @@
 
 /**
  * @file FrameAlign.hpp
- * @brief map 系 → 底盘世界系 的坐标对齐与量纲换算（header-only，纯函数）
+ * @brief [DEPRECATED 量纲口径] map 系 → 底盘世界系 的坐标对齐与量纲换算（header-only，纯函数）
+ *
+ * 注意（2026-12-24 单一真值源收敛）：
+ *   本文件默认 stick_per_mps = 126.9 为 2026-11-07 的旧慢档标定口径（已过时）。
+ *   当前生产唯一量纲真值源见 Chassis/SerialChassis.hpp（4 s 稳态拟合 95.5 stick/(m/s) + 10.9 死区），
+ *   闭环执行器映射请使用 Nav/ActuatorMap.hpp。本文件仅保留供历史单测 test_frame_align.cpp 参考。
  *
  * ============================================================================
  * 一、为什么要这一层

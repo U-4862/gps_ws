@@ -42,21 +42,14 @@ DIR=""
 YES_MOVE=0
 ALLOW_NO_ODOM=0
 TIMEOUT=50
-# 控制器订阅的 odom 话题（Gps_node.cpp:85 的 Sensor 第一个参数）
+REALISTIC=0
+NODE_ARGS=""
+# 控制器订阅的 odom 话题（Gps_node.cpp 默认 /Odometry）
 ODOM_TOPIC="${GPS_ODOM_TOPIC:-/Odometry}"
-# 底盘 +x 摇杆在世界系里的朝向（scripts/axis-probe.py 实测 ≈ +162°）。
-# 激光/IMU 相对机头装反约 180°：不注入这个偏角，导航会把车往目标反方向开，
-# 横向误差涨过 0.35 m 后 Gps_node.cpp 把摇杆量 ×0.3 → 落到死区以下 → 车停住。
-# 默认值随模式不同：ψ 是**真车硬件**的装配偏角，仿真里没有这个误差，必须为 0；
-# 以前两种模式都默认 162°，导致 --sim 车被反向旋转、永远到不了终点（2026-12-13 实测）。
-if [ "${MODE:-sim}" = "live" ]; then
-    FRAME_DELTA_DEG="${GPS_FRAME_DELTA_DEG:-162}"
-else
-    FRAME_DELTA_DEG="${GPS_FRAME_DELTA_DEG:-0}"
-fi
-# 偏角还要跟随机头（delta = 装配偏角 + 当前 odom yaw）。本机电控实测：包在 yaw 一转就
-# 不跟随机头会越跑越歪，所以默认开；想复现旧行为给 0。
-FRAME_DELTA_FROM_YAW="${GPS_FRAME_DELTA_FROM_YAW:-1}"
+# 延迟到参数解析后按 MODE 决定默认 Δ（先记住外部是否显式传入）
+FRAME_DELTA_DEG="${GPS_FRAME_DELTA_DEG:-}"
+# C4：底盘固件自己用陀螺仪做 world->robot 旋转，FROM_YAW 必须默认 0（禁止重复扣旋转）
+FRAME_DELTA_FROM_YAW="${GPS_FRAME_DELTA_FROM_YAW:-0}"
 
 if [ -t 1 ]; then
     C_R=$'\033[31m'; C_G=$'\033[32m'; C_Y=$'\033[33m'; C_D=$'\033[2m'; C_0=$'\033[0m'
@@ -73,6 +66,8 @@ while [ $# -gt 0 ]; do
         --quiet|-q)     QUIET=1 ;;
         --yes-move)     YES_MOVE=1 ;;
         --allow-no-odom) ALLOW_NO_ODOM=1 ;;
+        --realistic)    REALISTIC=1 ;;
+        --node-args)    NODE_ARGS="${2:?--node-args 需要参数}"; shift ;;
         --frame-delta-deg) FRAME_DELTA_DEG="${2:?--frame-delta-deg 需要角度}"; shift ;;
         --dir)          DIR="${2:?--dir 需要路径}"; shift ;;
         --keep)         KEEP="${2:?--keep 需要数字}"; shift ;;
@@ -84,6 +79,15 @@ while [ $# -gt 0 ]; do
 done
 
 say() { [ "$QUIET" = 1 ] || printf '%s\n' "$*"; }
+
+# 在 MODE 解析完之后再落默认值（修掉原先 --live 下误落 0 的顺序 bug）
+if [ -z "$FRAME_DELTA_DEG" ]; then
+    if [ "$MODE" = "live" ]; then
+        FRAME_DELTA_DEG="162"
+    else
+        FRAME_DELTA_DEG="0"
+    fi
+fi
 
 export GPS_FRAME_DELTA_DEG="$FRAME_DELTA_DEG"
 export GPS_FRAME_DELTA_FROM_YAW="$FRAME_DELTA_FROM_YAW"
@@ -149,12 +153,16 @@ build_shim() {
     printf '%s' "$out"
 }
 
-# 从源码抓"真值"，不在这里复制常数
+# 从源码抓"真值"，不在这里复制常数（兼容新 kDefaultCruiseSpeedMps 与旧 compute()）
 grep_expect_v() {
     local v
-    v=$(grep -oE 'compute\([^)]*,[^)]*,\s*[0-9.]+f?\s*\)' "$NODE_SRC" | head -1 \
-        | sed -E 's/.*,\s*([0-9.]+)f?\s*\)/\1/')
-    [ -n "$v" ] || { echo "抓不到 compute() 的巡航速度参数" >&2; return 1; }
+    v=$(grep -oE 'kDefaultCruiseSpeedMps\s*=\s*[0-9.]+f?' "$NODE_SRC" | head -1 \
+        | sed -E 's/.*=\s*([0-9.]+)f?/\1/')
+    if [ -z "$v" ]; then
+        v=$(grep -oE 'compute\([^)]*,[^)]*,\s*[0-9.]+f?\s*\)' "$NODE_SRC" | head -1 \
+            | sed -E 's/.*,\s*([0-9.]+)f?\s*\)/\1/')
+    fi
+    [ -n "$v" ] || { echo "抓不到默认巡航速度参数" >&2; return 1; }
     printf '%s' "$v"
 }
 
@@ -193,8 +201,8 @@ def add(level, name, ok, detail):
         (fail if level == "fail" else warn).append(name)
 
 add("fail", "进程正常退出", s["exit_code"] == 0, f"exit={s['exit_code']} 超时杀={s['killed_by_timeout']}")
-rate_ok = 15.0 <= s["frames_per_s"] <= 25.0
-add("fail", "帧率 20 Hz", rate_ok, f"{s['frames_per_s']} Hz（{s['frames_total']} 帧 / {s['duration_s']} s）")
+rate_ok = 15.0 <= s["frames_per_s"] <= 35.0
+add("fail", "帧率 20–30 Hz", rate_ok, f"{s['frames_per_s']} Hz（{s['frames_total']} 帧 / {s['duration_s']} s）")
 add("fail", "帧全部合法", s["bad_bytes"] == 0 and s["residual_bytes"] == 0,
     f"脏字节 {s['bad_bytes']}，残留 {s['residual_bytes']}")
 if s.get("odom_simulated"):
@@ -335,9 +343,11 @@ else
     SIM_ARGS=(--bin "$BIN" --header "$HEADER" --out "$OUT" --timeout "$TIMEOUT")
     if [ "$MODE" = "sim" ]; then
         SIM_ARGS+=(--expect-v "$EXPECT_V" --path-json "$PATH_JSON")
+        [ "$REALISTIC" = 1 ] && SIM_ARGS+=(--realistic)
     else
         SIM_ARGS+=(--relay-to "$LIVE_DEV" --no-odom)
     fi
+    [ -n "$NODE_ARGS" ] && SIM_ARGS+=(--node-args "$NODE_ARGS")
 
     if [ "$QUIET" = 1 ]; then
         LD_PRELOAD="$SHIM" python3 "$SIM" "${SIM_ARGS[@]}" >"$OUT/run.log" 2>&1

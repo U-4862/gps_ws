@@ -16,11 +16,14 @@ odom 必须由它自己的输出来驱动，否则测的是另一条路。
 scripts/run-tests.sh 的 audit 套件要防的东西。
 """
 import argparse
+import collections
 import csv
 import json
 import math
 import os
+import random
 import re
+import shlex
 import struct
 import subprocess
 import sys
@@ -112,6 +115,23 @@ class FrameDecoder:
         }
 
 
+def polyline_lat_err(x, y, path):
+    """点 (x, y) 到折线的最小欧氏距离（横向误差）。"""
+    best = float("inf")
+    for i in range(len(path) - 1):
+        ax, ay = path[i]
+        bx, by = path[i + 1]
+        dx, dy = bx - ax, by - ay
+        l2 = dx * dx + dy * dy
+        if l2 < 1e-12:
+            continue
+        t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / l2))
+        d = math.hypot(x - (ax + t * dx), y - (ay + t * dy))
+        if d < best:
+            best = d
+    return 0.0 if best == float("inf") else best
+
+
 # ---------------------------------------------------------------- 主程序
 def main():
     ap = argparse.ArgumentParser()
@@ -126,8 +146,27 @@ def main():
     ap.add_argument("--no-odom", action="store_true",
                     help="真机模式：不发 /Odometry（让真实的 FAST_LIO 喂 Gps_node），也不做积分")
     ap.add_argument("--expect-v", type=float, default=float("nan"),
-                    help="期望巡航速度 m/s（由调用方从 Gps_node.cpp 的 compute 第三个参数抓来）")
+                    help="期望巡航速度 m/s（由调用方从 Gps_node.cpp 抓来）")
+    # V1 真实执行器模型参数（默认全 0 保持原有理想模型向后兼容；--realistic 一键开启实测口径）
+    ap.add_argument("--realistic", action="store_true",
+                    help="启用实测底盘执行器模型（死时间 1.4s / 阈值 28 / 延迟 100ms / 噪声 8mm / 10Hz）")
+    ap.add_argument("--deadtime-s", type=float, default=None, help="静止起步死时间 (s)")
+    ap.add_argument("--start-thresh-stick", type=float, default=None, help="启动阈值 (stick)")
+    ap.add_argument("--delta-err-deg", type=float, default=0.0, help="底盘真实 Δ 与控制器 Δ 的夹角误差 (deg)")
+    ap.add_argument("--odom-delay-ms", type=float, default=None, help="odom 传输延迟 (ms)")
+    ap.add_argument("--odom-noise-m", type=float, default=None, help="odom 高斯位置噪声 σ (m)")
+    ap.add_argument("--start-offset", default="0,0", help="起点偏置 'dx,dy' (m)")
+    ap.add_argument("--node-args", default="", help="透传给被测节点的命令行参数（如 '--ros-args -p law:=pp'）")
     args = ap.parse_args()
+
+    deadtime_s = args.deadtime_s if args.deadtime_s is not None else (1.4 if args.realistic else 0.0)
+    start_thresh = args.start_thresh_stick if args.start_thresh_stick is not None else (28.0 if args.realistic else 0.0)
+    odom_delay_ms = args.odom_delay_ms if args.odom_delay_ms is not None else (100.0 if args.realistic else 0.0)
+    odom_noise_m = args.odom_noise_m if args.odom_noise_m is not None else (0.008 if args.realistic else 0.0)
+    odom_rate = 10.0 if (args.realistic and args.rate == 50.0) else args.rate
+    sx0, sy0 = [float(v) for v in args.start_offset.split(",")]
+    delta_err_rad = math.radians(args.delta_err_deg)
+    rng = random.Random(20261224)
 
     consts = read_constants(args.header)
     s2m = make_stick_to_mps(consts)
@@ -168,9 +207,11 @@ def main():
     env["GPS_FAKE_SERIAL"] = slave_path
 
     dec = FrameDecoder()
-    state = {"x": 0.0, "y": 0.0, "vx": 0.0, "vy": 0.0}
+    state = {"x": sx0, "y": sy0, "vx": 0.0, "vy": 0.0, "moving": deadtime_s <= 0.0, "dead_acc": 0.0}
     cmd = {"x": 0.0, "y": 0.0}
     counters = {"odom": 0}
+    lat_errs = []
+    odom_pipe = collections.deque()
 
     t0 = time.monotonic()
     last_t = {"t": t0}
@@ -208,30 +249,73 @@ def main():
         dt = now - last_t["t"]
         last_t["t"] = now
 
-        state["vx"] = max(-args.v_max, min(args.v_max, s2m(cmd["x"])))
-        state["vy"] = max(-args.v_max, min(args.v_max, s2m(cmd["y"])))
+        smag = math.hypot(cmd["x"], cmd["y"])
+        if deadtime_s > 0.0 or start_thresh > 0.0 or abs(delta_err_rad) > 1e-6:
+            # 真实执行器模型：矢量模长阈值 + 静止起步死时间 + Δ 误差旋转 + 0.12s 一阶惯性
+            tvx, tvy = 0.0, 0.0
+            if smag >= start_thresh and smag > 1e-6:
+                if not state["moving"]:
+                    state["dead_acc"] += dt
+                    if state["dead_acc"] >= deadtime_s:
+                        state["moving"] = True
+                if state["moving"]:
+                    spd = min(args.v_max, s2m(smag))
+                    ux, uy = cmd["x"] / smag, cmd["y"] / smag
+                    c_d, s_d = math.cos(delta_err_rad), math.sin(delta_err_rad)
+                    tvx = spd * (c_d * ux - s_d * uy)
+                    tvy = spd * (s_d * ux + c_d * uy)
+            else:
+                state["moving"] = (deadtime_s <= 0.0)
+                state["dead_acc"] = 0.0
+            alpha = dt / (0.12 + dt)
+            state["vx"] += alpha * (tvx - state["vx"])
+            state["vy"] += alpha * (tvy - state["vy"])
+        else:
+            # 理想模型（保留向后兼容，矢量映射与逐轴映射均适用）
+            if smag > 1e-6:
+                spd = min(args.v_max, s2m(smag))
+                state["vx"] = spd * (cmd["x"] / smag)
+                state["vy"] = spd * (cmd["y"] / smag)
+            else:
+                state["vx"] = 0.0
+                state["vy"] = 0.0
+
         state["x"] += state["vx"] * dt
         state["y"] += state["vy"] * dt
+        if smag > 1e-6:
+            lat_errs.append(polyline_lat_err(state["x"], state["y"], path))
 
         if pub is None:
             return
-        msg = Odometry()
+        nx = state["x"] + (rng.gauss(0.0, odom_noise_m) if odom_noise_m > 0.0 else 0.0)
+        ny = state["y"] + (rng.gauss(0.0, odom_noise_m) if odom_noise_m > 0.0 else 0.0)
         now_ns = node.get_clock().now().nanoseconds
-        msg.header.stamp.sec = now_ns // 1_000_000_000
-        msg.header.stamp.nanosec = now_ns % 1_000_000_000
+        odom_pipe.append((now, now_ns, nx, ny, state["vx"], state["vy"]))
+
+        sample = odom_pipe[0]
+        delay_s = odom_delay_ms / 1000.0
+        while len(odom_pipe) > 1 and (now - odom_pipe[1][0]) >= delay_s:
+            odom_pipe.popleft()
+            sample = odom_pipe[0]
+        _, pub_ns, px, py, pvx, pvy = sample
+
+        msg = Odometry()
+        msg.header.stamp.sec = pub_ns // 1_000_000_000
+        msg.header.stamp.nanosec = pub_ns % 1_000_000_000
         msg.header.frame_id = "map"
         msg.child_frame_id = "base_link"
-        msg.pose.pose.position.x = state["x"]
-        msg.pose.pose.position.y = state["y"]
+        msg.pose.pose.position.x = px
+        msg.pose.pose.position.y = py
         msg.pose.pose.orientation.w = 1.0
-        msg.twist.twist.linear.x = state["vx"]
-        msg.twist.twist.linear.y = state["vy"]
+        msg.twist.twist.linear.x = pvx
+        msg.twist.twist.linear.y = pvy
         pub.publish(msg)
         counters["odom"] += 1
 
-    timer = node.create_timer(1.0 / args.rate, on_timer)
+    timer = node.create_timer(1.0 / odom_rate, on_timer)
 
-    proc = subprocess.Popen([args.bin], env=env,
+    cmd_argv = [args.bin] + (shlex.split(args.node_args) if args.node_args else [])
+    proc = subprocess.Popen(cmd_argv, env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, errors="replace")
 
@@ -280,9 +364,11 @@ def main():
     nonzero_times = [t for t, c in dec.frames
                      if abs(c["x"]) > 1e-6 or abs(c["y"]) > 1e-6 or abs(c["z"]) > 1e-6]
     first_move_t = min(nonzero_times) if nonzero_times else 0.0
-    # 逐轴回算速度：这是"车实际会得到的指令速度"，比 stick 幅值有物理意义
-    speeds = [math.hypot(s2m(c["x"]), s2m(c["y"])) for _, c in dec.frames]
+    # 按矢量模长回算速度（与 C5 矢量死区映射口径一致）
+    speeds = [s2m(math.hypot(c["x"], c["y"])) for _, c in dec.frames]
     moving = [v for v in speeds if v > 0.0]
+    lat_rms = math.sqrt(sum(e * e for e in lat_errs) / len(lat_errs)) if lat_errs else 0.0
+    lat_max = max(lat_errs) if lat_errs else 0.0
     z_nonzero = sum(1 for _, c in dec.frames if abs(c["z"]) > 1e-6)
     aux_nonzero = sum(1 for _, c in dec.frames
                       if abs(c["translation_distance"]) > 1e-6
@@ -311,6 +397,9 @@ def main():
         "sim_final": {"x": round(state["x"], 3), "y": round(state["y"], 3)},
         "target": list(target),
         "dist_to_target": round(dist, 3),
+        "lat_rms": round(lat_rms, 4),
+        "lat_max": round(lat_max, 4),
+        "realistic_model": bool(args.realistic or deadtime_s > 0.0 or start_thresh > 0.0),
         "arrive_tol": ARRIVE_TOL,
         "arrived": dist <= ARRIVE_TOL,
         "odom_simulated": not args.no_odom,
