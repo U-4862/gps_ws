@@ -227,6 +227,14 @@ suite_closed_loop() {
     echo "✗ 闭环 L0+V1 失败（exit $rc）"; suite_fail
 }
 
+suite_xbox() {
+    "$HERE/test-xbox.sh" 2>&1
+    local rc=$?
+    echo
+    if [ "$rc" -eq 0 ]; then echo "✓ Xbox 手柄逻辑 L0 通过"; exit 0; fi
+    echo "✗ Xbox 手柄逻辑 L0 失败（exit $rc）"; suite_fail
+}
+
 suite_selftest() {
     "$HERE/build-test.sh" --clean --run 2>&1
     local rc=$?
@@ -385,7 +393,8 @@ suite_audit() {
     local out
     for h in "$SRC/Nav/FrameAlign.hpp" "$SRC/Nav/PathLib.hpp" \
              "$SRC/Nav/ActuatorMap.hpp" "$SRC/Nav/Tracker.hpp" \
-             "$SRC/Nav/Supervisor.hpp"; do
+             "$SRC/Nav/Supervisor.hpp" \
+             "$SRC/XboxController/XboxLogic.hpp"; do
         [ -e "$h" ] || continue
         if out=$(g++ -std=c++17 -fsyntax-only -Wall -Wextra -Wpedantic -I "$SRC" -I "$SRC/Chassis" -I "$SRC/SerialPort" "$h" 2>&1); then
             echo "  ✓ ${h#"$WS"/} 语法通过"
@@ -513,6 +522,7 @@ snapshot_env
 [ "$DO_BUILD" = 1 ] && run_suite build    "colcon 构建（要求零警告）" suite_build
 run_suite protocol    "L0 协议层：帧格式 / 校验 / 坐标旋转" suite_protocol
 run_suite closed_loop "L0+V1 闭环：控制律 / 执行器映射 / FSM / 真实执行器 SIL" suite_closed_loop
+run_suite xbox        "L0 Xbox 手柄逻辑：死区 / RT 提速 / 急停 / 断流 / 编码" suite_xbox
 run_suite selftest    "TestChassis 自测：编码 / 量纲 / 往返"   suite_selftest
 run_suite ppsim    "PurePursuit 离线仿真"                  suite_ppsim
 run_suite gpsnode  "Gps_node 硬件在环（pty + 假 odom）"     suite_gpsnode

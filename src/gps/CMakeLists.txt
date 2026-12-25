@@ -65,8 +65,25 @@ ament_target_dependencies(gps_pp_test
 )
 target_link_libraries(gps_pp_test SerialPort)
 
+# ---- xbox_node：Xbox 手柄直控底盘独立节点（默认 live:=false 只打印不发帧）----
+# 用法：ros2 run gps xbox_node --ros-args -p live:=false
+add_executable(xbox_node
+  src/XboxController/xbox_node.cpp
+  src/Chassis/SerialChassis.cpp
+)
+target_include_directories(xbox_node PRIVATE
+  src
+  src/Chassis
+)
+ament_target_dependencies(xbox_node
+  rclcpp
+  sensor_msgs
+)
+target_link_libraries(xbox_node SerialPort)
+
 install(TARGETS
   gps_pp_test
+  xbox_node
   DESTINATION lib/${PROJECT_NAME}
 )
 

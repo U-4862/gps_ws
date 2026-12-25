@@ -15,8 +15,10 @@ jobs:
         run: bash scripts/test-protocol.sh
       - name: Closed-loop L0 + V1 SIL tests
         run: bash scripts/test-closed-loop.sh
+      - name: Xbox L0 tests
+        run: bash scripts/test-xbox.sh
       - name: Static & Consistency audit
-        run: bash scripts/run-tests.sh --quick --filter protocol,closed_loop,static,audit
+        run: bash scripts/run-tests.sh --quick --filter protocol,closed_loop,xbox,static,audit
 
   ros2-build:
     name: ROS 2 Humble Build (zero warnings)
