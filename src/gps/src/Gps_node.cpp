@@ -62,6 +62,10 @@ inline const std::vector<Location> tst_path_3_odom {
     {-1.40f, 1.55f}
 };
 
+// 与 tst_path_* 同级导出；点列由 PathLib.hpp 单一真相源采样生成（-y -> +x -> -y）
+inline const std::vector<Location> tst_path_arctan_rev =
+    nav::presetPath("arctan_rev", 1.0f);
+
 // ── 来自 origin/main (48c7d33) 的 TST_PATH_5 原版实现（mode:=tst5 入口）───────
 namespace tst5_detail {
 
@@ -614,65 +618,147 @@ float resolveFrameDeltaRad(double param_deg, const rclcpp::Logger& logger)
     return 0.0f;
 }
 
-}  // namespace
-
-int main(int argc, char** argv)
+std::string formatFrameHex(const chassis_protocol::Frame& f)
 {
-    rclcpp::init(argc, argv);
+    std::string out;
+    out.reserve(f.size() * 3);
+    char buf[4];
+    for (std::size_t i = 0; i < f.size(); ++i) {
+        std::snprintf(buf, sizeof(buf), "%02x", static_cast<unsigned>(f[i]));
+        if (i > 0) out.push_back(' ');
+        out.append(buf);
+    }
+    return out;
+}
 
-    auto node = rclcpp::Node::make_shared("gps_pp_test");
+/// 兼容 ROS 2 CLI 把 `-p distance:=1` / `-p stick:=35` 解析成 INTEGER 的情况
+double declareFlexDouble(const rclcpp::Node::SharedPtr& node,
+                         const std::string& name, double def_val)
+{
+    rcl_interfaces::msg::ParameterDescriptor desc;
+    desc.dynamic_typing = true;
+    const auto val = node->declare_parameter(name, rclcpp::ParameterValue(def_val), desc);
+    if (val.get_type() == rclcpp::ParameterType::PARAMETER_INTEGER) {
+        return static_cast<double>(val.get<int64_t>());
+    }
+    if (val.get_type() == rclcpp::ParameterType::PARAMETER_DOUBLE) {
+        return val.get<double>();
+    }
+    return std::numeric_limits<double>::quiet_NaN();
+}
 
+/// 兼容 ROS 2 YAML 1.1 把未加引号的 `-p axis:=y` 解析成 BOOL(true) 的历史坑
+std::string declareAxisParam(const rclcpp::Node::SharedPtr& node)
+{
+    rcl_interfaces::msg::ParameterDescriptor desc;
+    desc.dynamic_typing = true;
+    const auto val = node->declare_parameter("axis", rclcpp::ParameterValue(std::string("")), desc);
+    if (val.get_type() == rclcpp::ParameterType::PARAMETER_STRING) {
+        return val.get<std::string>();
+    }
+    if (val.get_type() == rclcpp::ParameterType::PARAMETER_BOOL) {
+        return val.get<bool>() ? "y" : "n";
+    }
+    return "invalid";
+}
+
+/// 节点解析后的完整运行配置（避免把参数解析与控制主循环耦合在 main() 里）
+struct RunConfig {
+    std::string port;
+    std::string odom_topic;
+    std::string imu_topic;
+    std::string mode;
+    std::string law_str;
+    std::string effective_path;
+    float path_scale {1.0f};
+    float speed_mps {kDefaultCruiseSpeedMps};
+    float nominal_stick {0.0f};
+    float rate_hz {30.0f};
+    int64_t odom_timeout_ms {300};
+    bool allow_full {false};
+    bool dry_run {false};
+    bool use_relative_start {false};
+    std::string log_csv;
+
+    std::vector<Location> base_path;
+    bool use_arctan_ref {false};
+    nav::ArctanPathSpec arctan_spec {};
+
+    nav::TrackerConfig tcfg {};
+    nav::ActuatorConfig acfg {};
+    nav::SupervisorConfig scfg {};
+};
+
+/// 声明并校验全部 ROS 参数，生成 RunConfig（失败返回 false）
+bool loadRunConfig(const rclcpp::Node::SharedPtr& node, RunConfig& cfg)
+{
     // ── 全部运行参数外置（不再用 #define 切换模式，无需重编译）──────────────
     node->declare_parameter<std::string>("port", "/dev/ttyUSB0");
     node->declare_parameter<std::string>("odom_topic", "/Odometry");
     node->declare_parameter<std::string>("imu_topic", "/livox/imu");
     node->declare_parameter<std::string>("mode", "closed");          // open3 | open4 | tst5 | shadow | closed
     node->declare_parameter<std::string>("law", "ff_fb");            // ff_fb | pp
-    node->declare_parameter<std::string>("path", "tst3");            // tst3 | arctan | straight_y | l_turn | p1 ...
-    node->declare_parameter<double>("path_scale", 1.0);
-    node->declare_parameter<double>("speed_mps", static_cast<double>(kDefaultCruiseSpeedMps));
-    node->declare_parameter<double>("rate_hz", 30.0);
-    node->declare_parameter<double>("timeout_s", 30.0);
-    node->declare_parameter<double>("arrive_tol", 0.15);
-    node->declare_parameter<double>("abort_lat_err", 0.35);
+    node->declare_parameter<std::string>("path", "tst3");            // tst3 | arctan | arctan_rev | straight_{px,nx,py,ny,y} | l_turn | p1 ...
+    node->declare_parameter<std::string>("dir", "");                 // 四方向直线快捷: +x | -x | +y | -y | px | nx | py | ny
+    const std::string axis_param = declareAxisParam(node);           // 对标 chassis-jog: x | y（兼容 YAML 1.1 未引号 y）
+    const float distance_param = static_cast<float>(declareFlexDouble(node, "distance", 1.0));
+    const float stick_param = static_cast<float>(
+        declareFlexDouble(node, "stick", std::numeric_limits<double>::quiet_NaN()));
+    const float path_scale = static_cast<float>(declareFlexDouble(node, "path_scale", 1.0));
+    const float path_yaw_deg = static_cast<float>(declareFlexDouble(node, "path_yaw_deg", 0.0));
+    const float speed_mps_param = static_cast<float>(
+        declareFlexDouble(node, "speed_mps", static_cast<double>(kDefaultCruiseSpeedMps)));
+    const float rate_hz = static_cast<float>(declareFlexDouble(node, "rate_hz", 30.0));
+    const float ramp_s = static_cast<float>(declareFlexDouble(node, "ramp_s", 0.3));
+    const float hold_after_stop = static_cast<float>(declareFlexDouble(node, "hold_after_stop", 0.25));
+    const float timeout_s = static_cast<float>(declareFlexDouble(node, "timeout_s", 30.0));
+    const float arrive_tol = static_cast<float>(declareFlexDouble(node, "arrive_tol", 0.15));
+    const float abort_lat_err = static_cast<float>(declareFlexDouble(node, "abort_lat_err", 0.35));
     node->declare_parameter<int>("odom_timeout_ms", 300);
-    node->declare_parameter<double>("k_lat", 1.5);
-    node->declare_parameter<double>("ld_min", 0.45);
-    node->declare_parameter<double>("ld_k", 1.6);
-    node->declare_parameter<double>("min_stick", 30.0);
-    node->declare_parameter<double>("max_stick", 60.0);
-    node->declare_parameter<double>("ramp_rate", 120.0);
+    const float k_lat = static_cast<float>(declareFlexDouble(node, "k_lat", 1.5));
+    const float ld_min = static_cast<float>(declareFlexDouble(node, "ld_min", 0.45));
+    const float ld_k = static_cast<float>(declareFlexDouble(node, "ld_k", 1.6));
+    const float min_stick = static_cast<float>(declareFlexDouble(node, "min_stick", 30.0));
+    const float max_stick_param = static_cast<float>(
+        declareFlexDouble(node, "max_stick", static_cast<double>(nav::kStickSoftCap)));
+    const float ramp_rate_param = static_cast<float>(declareFlexDouble(node, "ramp_rate", 120.0));
+    node->declare_parameter<bool>("allow_full", false);              // 对标 chassis-jog --allow-full（放行 >60 软上限）
+    node->declare_parameter<bool>("dry_run", false);                 // 对标 chassis-jog --dry-run（只打印不碰串口）
+    node->declare_parameter<bool>("relative_start", false);          // 四方向直线未显式传参时默认 true
     node->declare_parameter<bool>("vector_deadzone", true);
-    node->declare_parameter<double>("frame_delta_deg", std::numeric_limits<double>::quiet_NaN());
+    const double frame_delta_deg_param =
+        declareFlexDouble(node, "frame_delta_deg", std::numeric_limits<double>::quiet_NaN());
     node->declare_parameter<bool>("allow_delta_from_yaw", false);
     node->declare_parameter<std::string>("log_csv", "");
     node->declare_parameter<std::string>("ctrl_log", "");            // 兼容 48c7d33 参数名
 
-    const std::string port = node->get_parameter("port").as_string();
-    const std::string odom_topic = node->get_parameter("odom_topic").as_string();
-    const std::string imu_topic = node->get_parameter("imu_topic").as_string();
-    const std::string mode = node->get_parameter("mode").as_string();
-    const std::string law_str = node->get_parameter("law").as_string();
+    const auto& param_overrides =
+        node->get_node_parameters_interface()->get_parameter_overrides();
+    const bool relative_start_overridden =
+        param_overrides.find("relative_start") != param_overrides.end();
+    const bool ramp_s_overridden =
+        param_overrides.find("ramp_s") != param_overrides.end();
+    const bool ramp_rate_overridden =
+        param_overrides.find("ramp_rate") != param_overrides.end();
+
+    cfg.port = node->get_parameter("port").as_string();
+    cfg.odom_topic = node->get_parameter("odom_topic").as_string();
+    cfg.imu_topic = node->get_parameter("imu_topic").as_string();
+    cfg.mode = node->get_parameter("mode").as_string();
+    cfg.law_str = node->get_parameter("law").as_string();
     const std::string path_name = node->get_parameter("path").as_string();
-    const float path_scale = static_cast<float>(node->get_parameter("path_scale").as_double());
-    const float speed_mps = static_cast<float>(node->get_parameter("speed_mps").as_double());
-    const float rate_hz = static_cast<float>(node->get_parameter("rate_hz").as_double());
-    const float timeout_s = static_cast<float>(node->get_parameter("timeout_s").as_double());
-    const float arrive_tol = static_cast<float>(node->get_parameter("arrive_tol").as_double());
-    const float abort_lat_err = static_cast<float>(node->get_parameter("abort_lat_err").as_double());
-    const int64_t odom_timeout_ms = node->get_parameter("odom_timeout_ms").as_int();
-    const float k_lat = static_cast<float>(node->get_parameter("k_lat").as_double());
-    const float ld_min = static_cast<float>(node->get_parameter("ld_min").as_double());
-    const float ld_k = static_cast<float>(node->get_parameter("ld_k").as_double());
-    const float min_stick = static_cast<float>(node->get_parameter("min_stick").as_double());
-    const float max_stick = static_cast<float>(node->get_parameter("max_stick").as_double());
-    const float ramp_rate = static_cast<float>(node->get_parameter("ramp_rate").as_double());
+    const std::string dir_param = node->get_parameter("dir").as_string();
+    cfg.odom_timeout_ms = node->get_parameter("odom_timeout_ms").as_int();
+    cfg.allow_full = node->get_parameter("allow_full").as_bool();
+    cfg.dry_run = node->get_parameter("dry_run").as_bool();
+    const bool relative_start_param = node->get_parameter("relative_start").as_bool();
     const bool vector_deadzone = node->get_parameter("vector_deadzone").as_bool();
-    const double frame_delta_deg_param = node->get_parameter("frame_delta_deg").as_double();
     const bool allow_delta_from_yaw = node->get_parameter("allow_delta_from_yaw").as_bool();
     const std::string log_csv_raw = node->get_parameter("log_csv").as_string();
     const std::string ctrl_log_raw = node->get_parameter("ctrl_log").as_string();
-    const std::string log_csv = !log_csv_raw.empty() ? log_csv_raw : ctrl_log_raw;
+    cfg.log_csv = !log_csv_raw.empty() ? log_csv_raw : ctrl_log_raw;
+    cfg.path_scale = path_scale;
+    cfg.rate_hz = rate_hz;
 
     // ── 启动断言 C4：禁止 GPS_FRAME_DELTA_FROM_YAW=1（底盘自己做 world->robot 旋转）──
     if (const char* from_yaw = std::getenv("GPS_FRAME_DELTA_FROM_YAW")) {
@@ -683,137 +769,172 @@ int main(int argc, char** argv)
                 "底盘固件内部已用陀螺仪做 world->robot 旋转，开启该开关会导致旋转扣两次。"
                 "请取消该环境变量或设为 0（对照实验请显式传 -p allow_delta_from_yaw:=true）。",
                 from_yaw);
-            rclcpp::shutdown();
-            return 2;
+            return false;
         }
     }
 
-    if (mode != "open3" && mode != "open4" && mode != "tst5" &&
-        mode != "shadow" && mode != "closed") {
+    if (cfg.mode != "open3" && cfg.mode != "open4" && cfg.mode != "tst5" &&
+        cfg.mode != "shadow" && cfg.mode != "closed") {
         RCLCPP_ERROR(node->get_logger(),
                      "未知 mode='%s'，可选: open3 | open4 | tst5 | shadow | closed",
-                     mode.c_str());
-        rclcpp::shutdown();
-        return 2;
+                     cfg.mode.c_str());
+        return false;
     }
 
-    SerialChassis chassis(port, 115200);
-    if (!chassis.isOpen()) {
-        RCLCPP_ERROR(node->get_logger(), "打开串口 %s 失败: %s",
-                     port.c_str(), chassis.lastError().c_str());
-        rclcpp::shutdown();
-        return 1;
+    // ── 提前校验四方向路径与速度/摇杆量（dry_run 不开串口即可完成全部校验）──
+    const nav::CardinalRequestResult card_req = nav::resolveCardinalRequest(
+        dir_param, axis_param, distance_param, stick_param, speed_mps_param);
+    if (!card_req.ok) {
+        RCLCPP_ERROR(node->get_logger(), "四方向参数非法: %s", card_req.error.c_str());
+        return false;
     }
 
-    // ── 保留 origin/main (48c7d33) 的 TST_PATH_5 原版闭环供 A/B 对照 ─────────
-    if (mode == "tst5") {
-        auto sensor = std::make_shared<Sensor>(odom_topic, imu_topic);
-        rclcpp::executors::SingleThreadedExecutor exec;
-        exec.add_node(sensor);
-        RCLCPP_INFO(node->get_logger(), "启动 mode=tst5 (48c7d33 arctan 弧长域闭环原版)");
-        const bool ok = tst5_detail::runTestPath5(chassis, *sensor, exec, log_csv);
-        rclcpp::shutdown();
-        return ok ? 0 : 1;
+    const float speed_mps_for_cap =
+        (card_req.active && !axis_param.empty() && !std::isfinite(stick_param))
+            ? std::fabs(speed_mps_param)
+            : speed_mps_param;
+    const nav::SpeedCapResolution speed_res = nav::resolveSpeedAndStickCap(
+        speed_mps_for_cap, stick_param, min_stick, max_stick_param, cfg.allow_full);
+    if (!speed_res.ok) {
+        RCLCPP_ERROR(node->get_logger(), "速度/推力参数非法: %s", speed_res.error.c_str());
+        return false;
+    }
+    if (speed_res.warn_below_min_stick) {
+        RCLCPP_WARN(
+            node->get_logger(),
+            "目标折算摇杆量 %.1f 低于闭环 C1 下限 min_stick=%.1f；行进中将被保底到 %.1f（防掉入 1.4s 启动死区）",
+            speed_res.nominal_stick, min_stick, min_stick);
     }
 
-    CtrlCsvLogger csv;
-    if (!csv.open(log_csv)) {
-        RCLCPP_ERROR(node->get_logger(), "无法打开日志文件: %s", log_csv.c_str());
-        rclcpp::shutdown();
-        return 1;
+    cfg.speed_mps = speed_res.speed_mps;
+    cfg.nominal_stick = speed_res.nominal_stick;
+    const float ramp_rate = (ramp_s_overridden && !ramp_rate_overridden && ramp_s > 1e-3f)
+                                ? std::max(20.0f, speed_res.nominal_stick / ramp_s)
+                                : ramp_rate_param;
+
+    cfg.effective_path =
+        ((cfg.mode == "shadow" || cfg.mode == "open4") && !card_req.active && path_name == "tst3")
+            ? "arctan"
+            : path_name;
+
+    if (card_req.active) {
+        const float eff_dist = card_req.distance_m * path_scale;
+        cfg.base_path = nav::straightPath(card_req.dir, eff_dist, 0.25f);
+        cfg.effective_path = std::string("straight_") + nav::cardinalDirName(card_req.dir);
+        cfg.use_arctan_ref = false;
+        cfg.arctan_spec = nav::resolvePathPreset("arctan", path_scale, path_yaw_deg).arctan_spec;
+    } else {
+        const nav::ResolvedPath resolved =
+            nav::resolvePathPreset(cfg.effective_path, path_scale, path_yaw_deg);
+        cfg.base_path = resolved.points;
+        cfg.use_arctan_ref = resolved.use_arctan_spec;
+        cfg.arctan_spec = resolved.use_arctan_spec
+                              ? resolved.arctan_spec
+                              : nav::resolvePathPreset("arctan", path_scale, path_yaw_deg).arctan_spec;
     }
 
-    nav::ArctanPathSpec arctan_spec;
-    arctan_spec.scale = path_scale;
-
-    if (mode == "open3") {
-        RCLCPP_INFO(node->get_logger(), "启动 mode=open3 (三段开环基线)");
-        const bool ok = runOpen3(chassis, rate_hz);
-        csv.close();
-        rclcpp::shutdown();
-        return ok ? 0 : 1;
+    if ((cfg.mode == "closed" || cfg.mode == "shadow") && cfg.base_path.size() < 2) {
+        RCLCPP_ERROR(node->get_logger(), "未知或退化路径 path='%s'", cfg.effective_path.c_str());
+        return false;
     }
 
-    if (mode == "open4") {
-        RCLCPP_INFO(node->get_logger(),
-                    "启动 mode=open4 (arctan 连续转角开环基线, v=%.2fm/s, scale=%.2f)",
-                    speed_mps, path_scale);
-        const bool ok = runOpen4(chassis, arctan_spec, rate_hz, speed_mps, csv);
-        csv.close();
-        rclcpp::shutdown();
-        return ok ? 0 : 1;
+    const bool is_cardinal_run = card_req.active || nav::isCardinalStraightPath(cfg.effective_path);
+    cfg.use_relative_start = relative_start_overridden ? relative_start_param : is_cardinal_run;
+
+    cfg.tcfg.law = (cfg.law_str == "pp") ? nav::ControlLaw::PurePursuit
+                                         : nav::ControlLaw::FeedforwardFeedback;
+    cfg.tcfg.cruise_speed = cfg.speed_mps;
+    cfg.tcfg.arrive_tol = arrive_tol;
+    cfg.tcfg.abort_lat_err = abort_lat_err;
+    cfg.tcfg.k_lat = k_lat;
+    cfg.tcfg.ld_min = ld_min;
+    cfg.tcfg.ld_k = ld_k;
+
+    cfg.acfg.frame_delta_rad = resolveFrameDeltaRad(frame_delta_deg_param, node->get_logger());
+    cfg.acfg.min_move_stick = min_stick;
+    cfg.acfg.max_stick = speed_res.effective_max_stick;
+    cfg.acfg.ramp_rate_stick_per_s = ramp_rate;
+    cfg.acfg.vector_deadzone = vector_deadzone;
+
+    cfg.scfg.precheck_timeout_s = 5.0f;
+    cfg.scfg.ramp_duration_s = std::max(0.0f, ramp_s);
+    cfg.scfg.stop_hold_s = std::max(0.0f, hold_after_stop);
+    cfg.scfg.max_run_s = timeout_s;
+    cfg.scfg.max_odom_age_ms = cfg.odom_timeout_ms;
+    cfg.scfg.max_start_lat_err = abort_lat_err;
+    return true;
+}
+
+/// 干跑自检输出：不碰串口，只打印路径几何与首帧/停车帧 hex
+void printDryRun(const RunConfig& cfg)
+{
+    std::printf("[dry-run] mode=%s law=%s path=%s relative_start=%s\n",
+                cfg.mode.c_str(), cfg.law_str.c_str(), cfg.effective_path.c_str(),
+                cfg.use_relative_start ? "true(首帧odom平移)" : "false(绝对原点)");
+    std::printf("[dry-run] speed=%.3f m/s (nominal_stick=%.1f, min_stick=%.1f, max_stick=%.1f, allow_full=%d)\n",
+                cfg.speed_mps, cfg.nominal_stick, cfg.acfg.min_move_stick, cfg.acfg.max_stick,
+                cfg.allow_full ? 1 : 0);
+    std::printf("[dry-run] delta=%.2f deg  ramp=%.2fs (rate=%.1f/s)  hold_after_stop=%.2fs  rate=%.0fHz  timeout=%.1fs\n",
+                cfg.acfg.frame_delta_rad * 180.0f / nav::kPi,
+                cfg.scfg.ramp_duration_s, cfg.acfg.ramp_rate_stick_per_s,
+                cfg.scfg.stop_hold_s, cfg.rate_hz, cfg.scfg.max_run_s);
+    if (cfg.base_path.size() >= 2) {
+        const float dx = cfg.base_path[1].x - cfg.base_path[0].x;
+        const float dy = cfg.base_path[1].y - cfg.base_path[0].y;
+        const float phi0 = std::atan2(dy, dx);
+        const auto init_act = nav::mapWorldVelocity(
+            cfg.speed_mps * std::cos(phi0), cfg.speed_mps * std::sin(phi0), 0.0f, cfg.acfg);
+        const auto motion_frame = chassis_protocol::encode(init_act.msg);
+        const auto stop_frame = chassis_protocol::encode(nav::zeroRadarMsg());
+        std::printf("[dry-run] path: (%0.3f,%0.3f) -> (%0.3f,%0.3f)  len=%.3fm  pts=%zu  phi0=%.1fdeg\n",
+                    cfg.base_path.front().x, cfg.base_path.front().y,
+                    cfg.base_path.back().x, cfg.base_path.back().y,
+                    nav::polylineLength(cfg.base_path), cfg.base_path.size(),
+                    phi0 * 180.0f / nav::kPi);
+        std::printf("[dry-run] 初始运动帧 (stick x=%.2f y=%.2f |mag|=%.2f): %s\n",
+                    init_act.msg.x, init_act.msg.y, init_act.stick_mag,
+                    formatFrameHex(motion_frame).c_str());
+        std::printf("[dry-run] 停车帧: %s\n", formatFrameHex(stop_frame).c_str());
     }
+}
 
-    // ── 闭环 / 影子模式：初始化 Sensor、参考路径、控制律、执行器映射、监督状态机 ──
-    const std::string effective_path = (mode == "shadow" && path_name == "tst3")
-                                           ? "arctan"
-                                           : path_name;
-    const std::vector<Location> path = nav::presetPath(effective_path, path_scale);
-    if (path.size() < 2) {
-        RCLCPP_ERROR(node->get_logger(), "未知或退化路径 path='%s'", effective_path.c_str());
-        sendStopBurst(chassis);
-        csv.close();
-        rclcpp::shutdown();
-        return 2;
-    }
-    const bool use_arctan_ref = (effective_path == "arctan" || effective_path == "tst4");
+/// ── 闭环 / 影子控制主循环（与 runOpen3 / runOpen4 / runTestPath5 并列）──
+int runClosedOrShadow(const rclcpp::Node::SharedPtr& node, SerialChassis& chassis,
+                      const RunConfig& cfg, CtrlCsvLogger& csv)
+{
+    std::vector<Location> path = cfg.base_path;
+    bool path_anchored = !cfg.use_relative_start;
 
-    nav::TrackerConfig tcfg;
-    tcfg.law = (law_str == "pp") ? nav::ControlLaw::PurePursuit
-                                 : nav::ControlLaw::FeedforwardFeedback;
-    tcfg.cruise_speed = speed_mps;
-    tcfg.arrive_tol = arrive_tol;
-    tcfg.abort_lat_err = abort_lat_err;
-    tcfg.k_lat = k_lat;
-    tcfg.ld_min = ld_min;
-    tcfg.ld_k = ld_k;
-
-    nav::ActuatorConfig acfg;
-    acfg.frame_delta_rad = resolveFrameDeltaRad(frame_delta_deg_param, node->get_logger());
-    acfg.min_move_stick = min_stick;
-    acfg.max_stick = max_stick;
-    acfg.ramp_rate_stick_per_s = ramp_rate;
-    acfg.vector_deadzone = vector_deadzone;
-
-    nav::SupervisorConfig scfg;
-    scfg.precheck_timeout_s = 5.0f;
-    scfg.ramp_duration_s = 0.3f;
-    scfg.stop_hold_s = 0.25f;
-    scfg.max_run_s = timeout_s;
-    scfg.max_odom_age_ms = odom_timeout_ms;
-    scfg.max_start_lat_err = abort_lat_err;
-
-    auto sensor = std::make_shared<Sensor>(odom_topic, imu_topic);
+    auto sensor = std::make_shared<Sensor>(cfg.odom_topic, cfg.imu_topic);
     rclcpp::executors::SingleThreadedExecutor exec;
     exec.add_node(sensor);
 
     // 启动断言：防双 FAST_LIO 污染 /Odometry
     exec.spin_some(std::chrono::milliseconds(50));
-    const std::size_t odom_pubs = sensor->count_publishers(odom_topic);
+    const std::size_t odom_pubs = sensor->count_publishers(cfg.odom_topic);
     if (odom_pubs >= 2) {
         RCLCPP_ERROR(node->get_logger(),
                      "启动断言失败: %s 有 %zu 个发布者（疑似双 FAST_LIO），拒绝起跑。",
-                     odom_topic.c_str(), odom_pubs);
+                     cfg.odom_topic.c_str(), odom_pubs);
         sendStopBurst(chassis);
-        csv.close();
-        rclcpp::shutdown();
         return 2;
     }
 
     RCLCPP_INFO(
         node->get_logger(),
-        "启动 mode=%s law=%s path=%s(scale=%.2f,len=%.2fm) v=%.2fm/s "
-        "delta=%.2fdeg min_stick=%.1f vec_dz=%d rate=%.0fHz",
-        mode.c_str(), law_str.c_str(), effective_path.c_str(), path_scale,
-        nav::polylineLength(path), speed_mps,
-        acfg.frame_delta_rad * 180.0f / nav::kPi,
-        acfg.min_move_stick, acfg.vector_deadzone ? 1 : 0, rate_hz);
+        "启动 mode=%s law=%s path=%s(scale=%.2f,len=%.2fm,rel=%d) v=%.2fm/s "
+        "delta=%.2fdeg min_stick=%.1f max_stick=%.1f vec_dz=%d rate=%.0fHz",
+        cfg.mode.c_str(), cfg.law_str.c_str(), cfg.effective_path.c_str(), cfg.path_scale,
+        nav::polylineLength(path), cfg.use_relative_start ? 1 : 0, cfg.speed_mps,
+        cfg.acfg.frame_delta_rad * 180.0f / nav::kPi,
+        cfg.acfg.min_move_stick, cfg.acfg.max_stick,
+        cfg.acfg.vector_deadzone ? 1 : 0, cfg.rate_hz);
 
-    nav::Supervisor supervisor(scfg);
+    nav::Supervisor supervisor(cfg.scfg);
     nav::StickRamp ramp;
     float last_s = -1.0f;
 
-    const int rate = std::max(10, static_cast<int>(std::lround(rate_hz)));
+    const int rate = std::max(10, static_cast<int>(std::lround(cfg.rate_hz)));
     const auto period = std::chrono::microseconds(1'000'000 / rate);
     const auto t0 = std::chrono::steady_clock::now();
     auto next_tick = t0;
@@ -840,21 +961,31 @@ int main(int argc, char** argv)
             st.x = static_cast<float>(snap->pose.x);
             st.y = static_cast<float>(snap->pose.y);
             st.theta = static_cast<float>(sensor->currentYaw());
+            if (!path_anchored && odom_age_ms <= cfg.odom_timeout_ms) {
+                path = nav::translatePath(cfg.base_path, st.x, st.y);
+                path_anchored = true;
+                RCLCPP_INFO(
+                    node->get_logger(),
+                    "相对起点锚定: start=(%.3f, %.3f) -> goal=(%.3f, %.3f) len=%.2fm",
+                    path.front().x, path.front().y,
+                    path.back().x, path.back().y,
+                    nav::polylineLength(path));
+            }
         }
 
         nav::TrackerOutput tout;
         nav::ActuatorOutput cl_act;
-        if (has_odom) {
-            tout = nav::computeTracker(st, path, tcfg, last_s,
-                                       use_arctan_ref ? &arctan_spec : nullptr);
+        if (has_odom && path_anchored) {
+            tout = nav::computeTracker(st, path, cfg.tcfg, last_s,
+                                       cfg.use_arctan_ref ? &cfg.arctan_spec : nullptr);
             if (!tout.arrived && !tout.abort_offtrack) {
-                cl_act = nav::mapWorldVelocity(tout.vx_w, tout.vy_w, 0.0f, acfg);
+                cl_act = nav::mapWorldVelocity(tout.vx_w, tout.vy_w, 0.0f, cfg.acfg);
             }
         }
 
         CtrlLogRow row;
         row.t_mono = t_mono;
-        row.mode = mode.c_str();
+        row.mode = cfg.mode.c_str();
         row.odom_stamp = has_odom ? snap->pose_stamp_ns : 0;
         row.odom_age_ms = odom_age_ms;
         row.x = st.x;
@@ -866,13 +997,13 @@ int main(int argc, char** argv)
         row.phi_cmd = tout.phi_cmd;
         row.vx_w = tout.vx_w;
         row.vy_w = tout.vy_w;
-        row.delta = acfg.frame_delta_rad;
+        row.delta = cfg.acfg.frame_delta_rad;
         row.link_ok = 1;  // 待接入 0xAA 上行回执 -> ILinkStatus
 
-        if (mode == "shadow") {
-            const float ol_stick = chassis_protocol::world_vel_to_stick(std::max(0.05f, speed_mps));
+        if (cfg.mode == "shadow") {
+            const float ol_stick = chassis_protocol::world_vel_to_stick(std::max(0.05f, cfg.speed_mps));
             const Open4Sample ol = evalOpen4At(
-                static_cast<float>(t_mono), arctan_spec, ol_stick, speed_mps, 1.4f, 0.3f, 0.25f);
+                static_cast<float>(t_mono), cfg.arctan_spec, ol_stick, cfg.speed_mps, 1.4f, 0.3f, 0.25f);
             radar_msg ol_msg = nav::zeroRadarMsg();
             ol_msg.x = ol.stick_x;
             ol_msg.y = ol.stick_y;
@@ -893,7 +1024,7 @@ int main(int argc, char** argv)
             nav::SupervisorInput sup_in;
             sup_in.t_mono_s = t_mono;
             sup_in.has_odom = has_odom;
-            sup_in.odom_age_ms = has_odom ? odom_age_ms : (odom_timeout_ms + 1);
+            sup_in.odom_age_ms = has_odom ? odom_age_ms : (cfg.odom_timeout_ms + 1);
             sup_in.link_ok = true;
             sup_in.external_stop = !rclcpp::ok();
             sup_in.track = tout;
@@ -903,12 +1034,12 @@ int main(int argc, char** argv)
             radar_msg cmd = nav::zeroRadarMsg();
             if (dec.emit_motion) {
                 last_s = tout.s;
-                cmd = ramp.step(cl_act.msg, dt, acfg.ramp_rate_stick_per_s, acfg.min_move_stick);
+                cmd = ramp.step(cl_act.msg, dt, cfg.acfg.ramp_rate_stick_per_s, cfg.acfg.min_move_stick);
             } else if (dec.state == nav::FsmState::ABORT) {
                 ramp.reset();
                 cmd = nav::zeroRadarMsg();
             } else if (dec.state == nav::FsmState::ARRIVE) {
-                cmd = ramp.step(nav::zeroRadarMsg(), dt, acfg.ramp_rate_stick_per_s, 0.0f);
+                cmd = ramp.step(nav::zeroRadarMsg(), dt, cfg.acfg.ramp_rate_stick_per_s, 0.0f);
             }
 
             if (dec.state != nav::FsmState::PRECHECK) {
@@ -946,6 +1077,67 @@ int main(int argc, char** argv)
     }
 
     sendStopBurst(chassis);
+    return exit_code;
+}
+
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    rclcpp::init(argc, argv);
+    auto node = rclcpp::Node::make_shared("gps_pp_test");
+
+    RunConfig cfg;
+    if (!loadRunConfig(node, cfg)) {
+        rclcpp::shutdown();
+        return 2;
+    }
+
+    if (cfg.dry_run) {
+        printDryRun(cfg);
+        rclcpp::shutdown();
+        return 0;
+    }
+
+    SerialChassis chassis(cfg.port, 115200);
+    if (!chassis.isOpen()) {
+        RCLCPP_ERROR(node->get_logger(), "打开串口 %s 失败: %s",
+                     cfg.port.c_str(), chassis.lastError().c_str());
+        rclcpp::shutdown();
+        return 1;
+    }
+
+    // ── 保留 origin/main (48c7d33) 的 TST_PATH_5 原版闭环供 A/B 对照 ─────────
+    if (cfg.mode == "tst5") {
+        auto sensor = std::make_shared<Sensor>(cfg.odom_topic, cfg.imu_topic);
+        rclcpp::executors::SingleThreadedExecutor exec;
+        exec.add_node(sensor);
+        RCLCPP_INFO(node->get_logger(), "启动 mode=tst5 (48c7d33 arctan 弧长域闭环原版)");
+        const bool ok = tst5_detail::runTestPath5(chassis, *sensor, exec, cfg.log_csv);
+        rclcpp::shutdown();
+        return ok ? 0 : 1;
+    }
+
+    CtrlCsvLogger csv;
+    if (!csv.open(cfg.log_csv)) {
+        RCLCPP_ERROR(node->get_logger(), "无法打开日志文件: %s", cfg.log_csv.c_str());
+        rclcpp::shutdown();
+        return 1;
+    }
+
+    int exit_code = 0;
+    if (cfg.mode == "open3") {
+        RCLCPP_INFO(node->get_logger(), "启动 mode=open3 (三段开环基线)");
+        exit_code = runOpen3(chassis, cfg.rate_hz) ? 0 : 1;
+    } else if (cfg.mode == "open4") {
+        RCLCPP_INFO(node->get_logger(),
+                    "启动 mode=open4 (arctan 连续转角开环基线, path=%s, v=%.2fm/s, scale=%.2f)",
+                    cfg.effective_path.c_str(), cfg.speed_mps, cfg.path_scale);
+        exit_code = runOpen4(chassis, cfg.arctan_spec, cfg.rate_hz, cfg.speed_mps, csv) ? 0 : 1;
+    } else {
+        exit_code = runClosedOrShadow(node, chassis, cfg, csv);
+    }
+
     csv.close();
     rclcpp::shutdown();
     return exit_code;

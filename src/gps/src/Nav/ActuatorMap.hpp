@@ -16,10 +16,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 #include "Chassis/SerialChassis.hpp"
 
 namespace nav {
+
+/// 默认软上限（对标 chassis-jog.py STICK_SOFT_CAP=60，超限需显式 allow_full:=true）
+inline constexpr float kStickSoftCap = 60.0f;
 
 struct ActuatorConfig {
     /// Δ：底盘世界系 +x 相对 odom 世界系 +x 的夹角（rad，逆时针为正）
@@ -29,7 +33,7 @@ struct ActuatorConfig {
     float min_move_stick {30.0f};
 
     /// 安全上限（测试期默认 60；不会超过协议满量程 kStickFullScale=150）
-    float max_stick {60.0f};
+    float max_stick {kStickSoftCap};
 
     /// 起坡/落坡最大变化率（stick/s；35 stick / 0.3 s ≈ 117 stick/s）
     float ramp_rate_stick_per_s {120.0f};
@@ -40,6 +44,99 @@ struct ActuatorConfig {
     /// 线速度模长小于该阈值时视为零指令（停车）
     float zero_vel_eps {1e-4f};
 };
+
+/// chassis-jog 风格的速度/摇杆量与安全上限解析结果（走 SerialChassis 唯一真值源）
+struct SpeedCapResolution {
+    bool ok {true};
+    bool used_stick {false};
+    bool warn_below_min_stick {false};
+    float speed_mps {0.0f};
+    float nominal_stick {0.0f};
+    float effective_max_stick {kStickSoftCap};
+    std::string error;
+};
+
+inline SpeedCapResolution resolveSpeedAndStickCap(float speed_mps_in,
+                                                  float stick_opt,
+                                                  float min_move_stick,
+                                                  float max_stick_in,
+                                                  bool allow_full)
+{
+    SpeedCapResolution out;
+
+    if (!std::isfinite(min_move_stick) || min_move_stick < 0.0f ||
+        min_move_stick > chassis_protocol::kStickFullScale) {
+        out.ok = false;
+        out.error = "min_stick 超出合法范围 [0, 150]";
+        return out;
+    }
+    if (!std::isfinite(max_stick_in) || max_stick_in <= 0.0f ||
+        max_stick_in > chassis_protocol::kStickFullScale) {
+        out.ok = false;
+        out.error = "max_stick 超出合法范围 (0, 150]";
+        return out;
+    }
+    if (max_stick_in > kStickSoftCap + 1e-4f && !allow_full) {
+        out.ok = false;
+        out.error = "max_stick 超过安全软上限 60，放行需显式传 allow_full:=true";
+        return out;
+    }
+
+    float max_stick_eff = max_stick_in;
+
+    if (std::isfinite(stick_opt)) {
+        out.used_stick = true;
+        const float smag = std::fabs(stick_opt);
+        if (smag <= chassis_protocol::kStickDeadzone) {
+            out.ok = false;
+            out.error = "stick 低于底盘死区 10.9，无法有效驱动";
+            return out;
+        }
+        if (smag > chassis_protocol::kStickFullScale) {
+            out.ok = false;
+            out.error = "stick 超过协议满量程 150";
+            return out;
+        }
+        if (smag > kStickSoftCap + 1e-4f && !allow_full) {
+            out.ok = false;
+            out.error = "stick 超过安全软上限 60，放行需显式传 allow_full:=true";
+            return out;
+        }
+        if (allow_full && smag > max_stick_eff) {
+            max_stick_eff = std::min(smag, chassis_protocol::kStickFullScale);
+        }
+        if (smag > max_stick_eff + 1e-4f) {
+            out.ok = false;
+            out.error = "stick 超过 max_stick 限幅";
+            return out;
+        }
+        out.warn_below_min_stick = (smag < min_move_stick - 1e-4f);
+        out.nominal_stick = smag;
+        out.speed_mps = chassis_protocol::stick_to_world_vel(smag);
+        out.effective_max_stick = max_stick_eff;
+        return out;
+    }
+
+    if (!std::isfinite(speed_mps_in) || speed_mps_in <= 1e-4f) {
+        out.ok = false;
+        out.error = "speed_mps 必须为正有限数 (m/s)";
+        return out;
+    }
+    const float est_stick = chassis_protocol::world_vel_to_stick(speed_mps_in);
+    if (est_stick > kStickSoftCap + 1e-4f && !allow_full) {
+        out.ok = false;
+        out.error = "speed_mps 折算摇杆量超过安全软上限 60，放行需显式传 allow_full:=true";
+        return out;
+    }
+    if (allow_full && est_stick > max_stick_eff) {
+        max_stick_eff = std::min(est_stick, chassis_protocol::kStickFullScale);
+    }
+    out.warn_below_min_stick = (est_stick < min_move_stick - 1e-4f);
+    out.speed_mps = speed_mps_in;
+    out.nominal_stick = est_stick;
+    out.effective_max_stick = max_stick_eff;
+    return out;
+}
 
 struct ActuatorOutput {
     radar_msg msg {};

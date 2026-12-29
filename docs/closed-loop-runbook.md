@@ -130,13 +130,24 @@ ros2 run gps gps_pp_test --ros-args \
 
 > 每通过一段，立即归档并复核 `ctrl.csv` 与 bag，确认无异常再进下一段。
 
-### 6.1 阶段 ①：纯直线 `+y` 1.0 m
+### 6.1 阶段 ①：四方向闭环直线（`+y → -y → +x → -x`，原地往返）
+
+> 参数风格对标 `scripts/chassis-jog.py`（底层唯一调用 `gps_pp_test`，不另开串口）；四方向默认开启 `relative_start:=true`（以首帧 `/Odometry` 平移起点），可原地往返验证四象限 Δ 与横偏纠偏对称性。
 
 ```bash
+# 预演（不碰串口，核对 30 字节首帧与方向）：
+scripts/closed-jog.py --dir +y --distance 1.0 --frame-delta-deg <Δ> --dry-run
+
+# 四方向依次闭环往返（每段可单独换 --axis x|y + 负位移/负 stick）：
+scripts/closed-jog.py --dir +y --distance 1.0 --frame-delta-deg <Δ> --log-csv /tmp/v3_py.csv
+scripts/closed-jog.py --dir -y --distance 1.0 --frame-delta-deg <Δ> --log-csv /tmp/v3_ny.csv
+scripts/closed-jog.py --dir +x --distance 1.0 --frame-delta-deg <Δ> --log-csv /tmp/v3_px.csv
+scripts/closed-jog.py --dir -x --distance 1.0 --frame-delta-deg <Δ> --log-csv /tmp/v3_nx.csv
+
+# 等价直调 ros2 run（也支持 -p path:=straight_px|straight_nx|straight_py|straight_ny）：
 ros2 run gps gps_pp_test --ros-args \
-  -p mode:=closed \
-  -p law:=ff_fb \
-  -p path:=straight_y \
+  -p mode:=closed -p law:=ff_fb \
+  -p dir:=+y -p distance:=1.0 \
   -p frame_delta_deg:=<Δ> \
   -p log_csv:=/tmp/v3_straight.csv
 ```
@@ -213,13 +224,19 @@ ros2 run gps gps_pp_test --ros-args \
 | --- | --- | --- |
 | `mode` | `closed` | `open3` / `open4` / `shadow` / `closed` |
 | `law` | `ff_fb` | `ff_fb`（主推前馈+反馈）/ `pp`（PurePursuit 对照） |
-| `path` | `tst3` | `tst3` / `arctan` / `straight_y` / `l_turn` / `p1` / `straight` / `offset` / `square` |
+| `path` | `tst3` | `tst3` / `arctan` / `straight_{px,nx,py,ny,y}` / `l_turn` / `p1` / `straight` / `offset` / `square` |
+| `dir` / `axis` | `""` | 四方向直线快捷：`dir` (`+x/-x/+y/-y/px/nx/py/ny`) 或对标 `chassis-jog` 的 `axis` (`x`/`y`，符号可由负 `distance`/`stick`/`speed_mps` 给) |
+| `distance` | `1.0` | 四方向闭环目标位移 (m)（替代开环 `--duration`） |
+| `stick` | `NaN` | 可选按摇杆量指定速度（走 `SerialChassis` 唯一真值源换算；>60 需 `allow_full:=true`） |
 | `path_scale` | `1.0` | 围绕起点等比缩比（场地净空不足时用 `0.65`） |
 | `speed_mps` | `0.28` | 巡航线速度（stick 35 实测稳态） |
 | `rate_hz` | `30.0` | 控制循环频率（30 Hz，`steady_clock` 调度） |
+| `ramp_s` / `hold_after_stop` | `0.3` / `0.25` | 起步斜坡时长 / 收尾零帧保持时长 (s)（对标 `chassis-jog`） |
 | `frame_delta_deg` | `NaN`（读环境变量） | 当次上电 Δ（度）；优先级高于 `GPS_FRAME_DELTA_DEG` |
 | `k_lat` | `1.5` | FF+FB 横向纠偏增益（1/s）；抖动时适当调小，回线慢时调大 |
-| `min_stick` / `max_stick` | `30.0` / `60.0` | C1 推力下限 / 测试期安全上限 |
+| `min_stick` / `max_stick` | `30.0` / `60.0` | C1 推力下限 / 默认 60 软上限（超 60 需 `allow_full:=true`） |
+| `allow_full` / `dry_run` | `false` / `false` | 放行 >60 软上限 / 仅打印路径与 30 字节预览帧，不碰串口 |
+| `relative_start` | 四方向自动 `true`，其余 `false` | 以首帧 `/Odometry` 平移起点（支持原地四方向往返）；可显式覆写 |
 | `abort_lat_err` | `0.35` | 横偏中止阈值（m） |
 | `odom_timeout_ms` | `300` | `/Odometry` 看门狗超时（ms） |
 | `vector_deadzone` | `true` | C5 矢量模长映射（设为 `false` 可复现逐轴对照） |

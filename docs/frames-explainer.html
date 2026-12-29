@@ -1,0 +1,1488 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gps_ws 全坐标系交互讲解 · 场地 / LIO / Frenet / 底盘世界系 / 车体系 / 双 IMU</title>
+<style>
+  :root {
+    --bg: #0b1117;
+    --panel: #111b23;
+    --panel-2: #16232d;
+    --panel-3: #1b2a36;
+    --line: #22323f;
+    --line-hi: #344c60;
+    --text: #e7f0f5;
+    --muted: #8ba0ae;
+    --green: #4ade80;
+    --blue: #60a5fa;
+    --cyan: #22d3ee;
+    --orange: #fbbf24;
+    --purple: #c084fc;
+    --pink: #f472b6;
+    --red: #f87171;
+    --mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    color: var(--text);
+    background:
+      radial-gradient(1200px 600px at 12% -10%, rgba(74, 222, 128, .11), transparent 60%),
+      radial-gradient(960px 540px at 96% -4%, rgba(96, 165, 250, .11), transparent 58%),
+      radial-gradient(800px 480px at 50% 108%, rgba(192, 132, 252, .07), transparent 60%),
+      var(--bg);
+    font-family: "Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    min-height: 100vh;
+    line-height: 1.55;
+  }
+
+  header {
+    padding: 22px 28px 10px;
+    border-bottom: 1px solid rgba(34, 50, 63, .65);
+  }
+  .eyebrow {
+    color: var(--green);
+    font-size: 11px;
+    letter-spacing: .18em;
+    text-transform: uppercase;
+    font-weight: 700;
+  }
+  h1 {
+    margin: 6px 0 6px;
+    font-size: clamp(21px, 2.3vw, 29px);
+    letter-spacing: -.02em;
+    line-height: 1.25;
+  }
+  header p {
+    margin: 0;
+    max-width: 1080px;
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.65;
+  }
+  header code, .card code {
+    font-family: var(--mono);
+    font-size: .92em;
+    background: rgba(255, 255, 255, .05);
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: #cde3f2;
+  }
+
+  main {
+    padding: 16px 28px 40px;
+    display: grid;
+    gap: 14px;
+    grid-template-columns: minmax(0, 1.38fr) minmax(350px, 0.92fr);
+    align-items: start;
+  }
+  @media (max-width: 1080px) {
+    main { grid-template-columns: minmax(0, 1fr); padding: 14px 16px 32px; }
+    header { padding: 18px 16px 10px; }
+  }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .card h2 {
+    margin: 0 0 4px;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: .01em;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .card .sub {
+    margin: 0 0 12px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.6;
+  }
+  .span2 { grid-column: 1 / -1; }
+
+  .badge {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .06em;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    color: var(--muted);
+    font-family: var(--mono);
+  }
+  .badge.green  { color: var(--green);  border-color: rgba(74, 222, 128, .45); background: rgba(74, 222, 128, .08); }
+  .badge.blue   { color: var(--blue);   border-color: rgba(96, 165, 250, .45); background: rgba(96, 165, 250, .08); }
+  .badge.cyan   { color: var(--cyan);   border-color: rgba(34, 211, 238, .45); background: rgba(34, 211, 238, .08); }
+  .badge.orange { color: var(--orange); border-color: rgba(251, 191, 36, .45); background: rgba(251, 191, 36, .08); }
+  .badge.purple { color: var(--purple); border-color: rgba(192, 132, 252, .45); background: rgba(192, 132, 252, .08); }
+  .badge.pink   { color: var(--pink);   border-color: rgba(244, 114, 182, .45); background: rgba(244, 114, 182, .08); }
+  .badge.red    { color: var(--red);    border-color: rgba(248, 113, 113, .45); background: rgba(248, 113, 113, .10); }
+
+  /* ---- pipeline chain ---- */
+  .chain-wrap {
+    display: flex;
+    align-items: stretch;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+  .fnode {
+    flex: 1 0 132px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 9px 10px;
+    cursor: pointer;
+    transition: border-color .15s, transform .15s, background .15s;
+    position: relative;
+  }
+  .fnode:hover { border-color: var(--line-hi); background: var(--panel-3); transform: translateY(-1px); }
+  .fnode.active {
+    border-color: var(--green);
+    box-shadow: 0 0 0 1px rgba(74, 222, 128, .28) inset;
+    background: rgba(74, 222, 128, .06);
+  }
+  .fnode .tag {
+    font-size: 10px;
+    font-family: var(--mono);
+    font-weight: 700;
+    margin-bottom: 3px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .fnode b { display: block; font-size: 12.5px; margin-bottom: 2px; }
+  .fnode span { display: block; font-size: 11px; color: var(--muted); line-height: 1.4; }
+  .xform {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-width: 64px;
+    padding: 0 2px;
+    text-align: center;
+  }
+  .xform .arr { font-size: 16px; color: var(--muted); line-height: 1; }
+  .xform small {
+    margin-top: 3px;
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--orange);
+    line-height: 1.25;
+  }
+  .xform.hw small { color: var(--purple); }
+  .side-chains {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--line);
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .side-pill {
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 5px 9px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .side-pill strong { color: var(--text); font-weight: 600; }
+
+  /* ---- canvas area ---- */
+  .presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  button.btn {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 11.5px;
+    cursor: pointer;
+    font-family: inherit;
+    transition: all .15s;
+  }
+  button.btn:hover { border-color: var(--blue); background: var(--panel-3); }
+  button.btn.on {
+    border-color: var(--green);
+    background: rgba(74, 222, 128, .12);
+    color: var(--green);
+    font-weight: 600;
+  }
+  button.btn.danger {
+    border-color: rgba(248, 113, 113, .45);
+    color: #fecaca;
+  }
+  button.btn.danger.on {
+    background: rgba(248, 113, 113, .18);
+    border-color: var(--red);
+    color: var(--red);
+  }
+
+  .canvas-box {
+    position: relative;
+    background: #080e13;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  #scene {
+    display: block;
+    width: 100%;
+    height: 490px;
+    cursor: grab;
+    touch-action: none;
+  }
+  #scene:active { cursor: grabbing; }
+  .canvas-hint {
+    position: absolute;
+    left: 10px;
+    bottom: 8px;
+    font-size: 11px;
+    color: var(--muted);
+    background: rgba(11, 17, 23, .82);
+    padding: 3px 8px;
+    border-radius: 5px;
+    border: 1px solid rgba(34, 50, 63, .8);
+    pointer-events: none;
+  }
+  .canvas-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 14px;
+    margin-top: 10px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .canvas-legend label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .swatch {
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    display: inline-block;
+  }
+
+  /* ---- controls ---- */
+  .ctrl-group {
+    border-top: 1px solid rgba(34, 50, 63, .75);
+    padding-top: 10px;
+    margin-top: 10px;
+  }
+  .ctrl-group:first-of-type { border-top: none; padding-top: 0; margin-top: 0; }
+  .ctrl-title {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: .08em;
+    margin-bottom: 6px;
+  }
+  .row {
+    display: grid;
+    grid-template-columns: 126px 1fr 78px;
+    align-items: center;
+    gap: 8px;
+    margin: 7px 0;
+    font-size: 12px;
+  }
+  .row label { color: var(--muted); }
+  .row output {
+    font-family: var(--mono);
+    text-align: right;
+    font-size: 12px;
+    color: var(--text);
+  }
+  input[type=range] {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 20px;
+    background: transparent;
+  }
+  input[type=range]::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 4px;
+    background: var(--line);
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 14px;
+    height: 14px;
+    margin-top: -5px;
+    border-radius: 50%;
+    background: var(--green);
+    border: none;
+    cursor: pointer;
+  }
+  input[type=range].blue::-webkit-slider-thumb   { background: var(--blue); }
+  input[type=range].purple::-webkit-slider-thumb { background: var(--purple); }
+  input[type=range].orange::-webkit-slider-thumb { background: var(--orange); }
+  input[type=range].cyan::-webkit-slider-thumb   { background: var(--cyan); }
+
+  .dir-bar {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    margin: 6px 0 8px;
+  }
+  .toggle-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .toggle-row.danger-box {
+    border-color: rgba(248, 113, 113, .42);
+    background: rgba(248, 113, 113, .06);
+  }
+  .toggle-row input { margin-top: 2px; accent-color: var(--red); }
+  .toggle-row b { color: var(--text); display: block; }
+  .toggle-row span { color: var(--muted); font-size: 11px; }
+
+  /* ---- live telemetry / math ---- */
+  .kv-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .kv {
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 7px 9px;
+  }
+  .kv em {
+    display: block;
+    font-style: normal;
+    font-size: 10px;
+    color: var(--muted);
+    letter-spacing: .04em;
+  }
+  .kv b {
+    display: block;
+    font-family: var(--mono);
+    font-size: 13.5px;
+    margin-top: 2px;
+  }
+  .kv small {
+    display: block;
+    font-size: 10.5px;
+    color: var(--muted);
+    margin-top: 1px;
+  }
+
+  .math-box {
+    margin-top: 10px;
+    background: #0c141b;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 9px 11px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.65;
+    color: #cfe4f2;
+    overflow-x: auto;
+  }
+  .math-box .hl-g { color: var(--green); }
+  .math-box .hl-b { color: var(--blue); }
+  .math-box .hl-p { color: var(--purple); }
+  .math-box .hl-o { color: var(--orange); }
+  .math-box .hl-r { color: var(--red); font-weight: 700; }
+
+  .frame-bytes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px;
+    margin-top: 8px;
+  }
+  .fb {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    padding: 3px 4.5px;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    color: var(--muted);
+  }
+  .fb.head { border-color: rgba(251, 191, 36, .45); color: var(--orange); }
+  .fb.x    { border-color: rgba(96, 165, 250, .55); color: var(--blue); }
+  .fb.y    { border-color: rgba(34, 211, 238, .55); color: var(--cyan); }
+  .fb.chk  { border-color: rgba(74, 222, 128, .55); color: var(--green); }
+  .fb.err  { border-color: rgba(248, 113, 113, .65); color: var(--red); }
+
+  /* ---- 8-frame encyclopedia ---- */
+  .frame-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    gap: 10px;
+  }
+  .fcard {
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 11px 12px;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .fcard.active {
+    border-color: var(--green);
+    box-shadow: 0 0 0 1px rgba(74, 222, 128, .28) inset;
+  }
+  .fcard-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .fcard h3 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .fcard dl {
+    margin: 0;
+    display: grid;
+    grid-template-columns: 62px 1fr;
+    gap: 4px 8px;
+    font-size: 11.5px;
+  }
+  .fcard dt { color: var(--muted); }
+  .fcard dd { margin: 0; color: #d5e4ee; }
+
+  /* ---- pitfalls & table ---- */
+  .pitfalls {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    gap: 10px;
+  }
+  .pit {
+    background: var(--panel-2);
+    border: 1px solid rgba(248, 113, 113, .32);
+    border-left: 3px solid var(--red);
+    border-radius: 7px;
+    padding: 10px 12px;
+    font-size: 12px;
+  }
+  .pit.warn {
+    border-color: rgba(251, 191, 36, .32);
+    border-left-color: var(--orange);
+  }
+  .pit b { display: block; margin-bottom: 4px; color: var(--text); font-size: 12.5px; }
+  .pit p { margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.55; }
+
+  table.cmp {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  table.cmp th, table.cmp td {
+    text-align: left;
+    padding: 7px 9px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+  table.cmp th {
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 700;
+    background: var(--panel-2);
+  }
+  table.cmp tr:hover td { background: rgba(255, 255, 255, .02); }
+  .cmd-line {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    background: #0c141b;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 8px 10px;
+    color: var(--green);
+    overflow-x: auto;
+    margin-top: 8px;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="eyebrow">gps_ws · Coordinate Frames Interactive Explainer</div>
+  <h1>本项目所有坐标系全景与变换原理</h1>
+  <p>
+    一页讲清仓库中出现的 <b>8 套坐标系</b>（外加 1 个已退役别名 <code>/odom_map</code>）：各自<b>锚定在哪个瞬间</b>、代码里谁在用、彼此怎么旋转平移，以及最关键的一条核心事实——
+    <b>30 字节串口帧 <code>radar_msg.x/y</code> 是「底盘世界系」而不是「车体系」</b>，所以上位机只需做一次 <code>Δ</code>（<code>--frame-delta-deg</code>）旋转，<b>绝不能再减实时 <code>yaw</code></b>。
+  </p>
+</header>
+
+<main>
+  <!-- 1. 全链路变换图 -->
+  <section class="card span2">
+    <h2>① 端到端坐标变换主链（点击任意节点高亮对应详解）</h2>
+    <p class="sub">
+      上位机（ROS 2 / <code>gps_pp_test</code>）只负责到「底盘世界系」；「底盘世界系 → 车体系 → 四轮解算」由下位机 STM32 固件用板载陀螺仪实时完成。
+    </p>
+
+    <div class="chain-wrap" id="chain">
+      <div class="fnode" data-frame="field">
+        <div class="tag"><span style="color:#94a3b8">F1 · 场地/地图</span><span class="badge">map</span></div>
+        <b>场地系 field / map</b>
+        <span>赛场物理坐标，如 <code>tst_path_3 (10.65, 0.35)</code> 与先验图 <code>prior_map.pcd</code></span>
+      </div>
+      <div class="xform">
+        <div class="arr">→</div>
+        <small>起点对齐<br>平移偏移</small>
+      </div>
+
+      <div class="fnode active" data-frame="odom">
+        <div class="tag"><span style="color:var(--green)">F2 · 控制主系 ★</span><span class="badge green">camera_init</span></div>
+        <b>LIO 世界系 /Odometry</b>
+        <span>锚定在 FAST_LIO 启动瞬间，(0,0)、yaw≡0；<code>Gps_node</code> 主工作系</span>
+      </div>
+      <div class="xform">
+        <div class="arr">→</div>
+        <small>可选平移<br>(x0, y0)</small>
+      </div>
+
+      <div class="fnode" data-frame="rel">
+        <div class="tag"><span style="color:var(--cyan)">F3 · 相对路径</span><span class="badge cyan">relative</span></div>
+        <b>相对起点子系</b>
+        <span>以首帧有效 odom 平移路径，四方向 <code>closed-jog</code> 默认开启</span>
+      </div>
+      <div class="xform">
+        <div class="arr">→</div>
+        <small>正交投影<br>projectPolyline</small>
+      </div>
+
+      <div class="fnode" data-frame="frenet">
+        <div class="tag"><span style="color:var(--orange)">F4 · 路径局部</span><span class="badge orange">(s, e_lat)</span></div>
+        <b>Frenet 切法向系</b>
+        <span>沿路径切向 <code>t</code> / 左侧法向 <code>n</code>，算 <code>e_lat</code> 与 Stanley <code>φ_cmd</code></span>
+      </div>
+      <div class="xform">
+        <div class="arr">→</div>
+        <small>★ 唯一旋转<br>R(-Δ)</small>
+      </div>
+
+      <div class="fnode" data-frame="chassis_world">
+        <div class="tag"><span style="color:var(--blue)">F5 · 串口协议 ★</span><span class="badge blue">radar_msg</span></div>
+        <b>底盘世界系</b>
+        <span>锚定在底盘上电瞬间（0°=上电车头反方向）；30B 帧 <code>x/y</code> 的真语义</span>
+      </div>
+      <div class="xform hw">
+        <div class="arr">→</div>
+        <small>下位机固件<br>R(-yaw_hi14)</small>
+      </div>
+
+      <div class="fnode" data-frame="chassis_robot">
+        <div class="tag"><span style="color:var(--purple)">F6 · 下位机内部</span><span class="badge purple">robot</span></div>
+        <b>底盘车体系</b>
+        <span>随车头转动，固件 <code>World_To_Robot</code> 解算后送四轮电机</span>
+      </div>
+    </div>
+
+    <div class="side-chains">
+      <div class="side-pill" style="cursor:pointer" data-frame="lidar_body">
+        <span class="badge pink">F7 · body</span>
+        <strong>雷达/IMU 机体系</strong>（<code>/livox/imu</code> rad/s, m/s²；与车体差刚性装配角 <code>ψ</code>）
+      </div>
+      <div class="side-pill" style="cursor:pointer" data-frame="chassis_imu">
+        <span class="badge orange">F8 · 0xEF</span>
+        <strong>底盘板载 IMU 系</strong>（27B 帧：<code>gyr</code> deg/s、<code>acc</code> G —— 单位与雷达不同！）
+      </div>
+      <div class="side-pill" style="cursor:pointer" data-frame="xbox">
+        <span class="badge blue">旁路 · /joy</span>
+        <strong>Xbox 手柄输入系</strong>（<code>[-1,1]</code> 摇杆直映射 <code>radar_msg</code>，绕过 LIO）
+      </div>
+      <div class="side-pill">
+        <span class="badge red">已退役</span>
+        <strong><code>/odom_map</code></strong>（原改名中继，数值 = <code>/Odometry</code>，现直接订阅 <code>/Odometry</code>）
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. 左栏：交互式俯视沙盘 -->
+  <section class="card">
+    <h2>② 交互式 2D 俯视坐标系沙盘 <span class="badge green">可拖动小车</span></h2>
+    <p class="sub">
+      在画布上<b>拖动机器人圆点</b>可实时体验 Frenet 横偏 <code>e_lat</code> 与闭环纠偏；拖动右侧 <code>Δ</code> 和车体 <code>yaw</code> 滑块，观察为什么<b>车头怎么转都不影响上位机发的 <code>(cx, cy)</code></b>。
+    </p>
+
+    <div class="presets">
+      <button class="btn on" id="pre-align">标称对齐 (Δ=0°, yaw=0°)</button>
+      <button class="btn" id="pre-1213">12-13 实测批次 (Δ=-82.1°)</button>
+      <button class="btn" id="pre-yaw">车头转 65°（验证不需减 yaw）</button>
+      <button class="btn" id="pre-rel">四方向往返：相对起点 (-x)</button>
+      <button class="btn danger" id="pre-c4">演示 C4 坑：FROM_YAW=1 扣两次</button>
+    </div>
+
+    <div class="canvas-box">
+      <svg id="scene" viewBox="-260 -230 520 460" xmlns="http://www.w3.org/2000/svg"></svg>
+      <div class="canvas-hint">提示：按住画布中的机器人拖动改变位置 · 单位：1 格 = 0.5 m（俯视，逆时针为正）</div>
+    </div>
+
+    <div class="canvas-legend">
+      <label><input type="checkbox" id="vis-field" checked><span class="swatch" style="background:#64748b"></span> F1 场地参考偏移</label>
+      <label><input type="checkbox" id="vis-odom" checked><span class="swatch" style="background:var(--green)"></span> F2 <code>camera_init</code> (/Odometry)</label>
+      <label><input type="checkbox" id="vis-frenet" checked><span class="swatch" style="background:var(--orange)"></span> F4 Frenet <code>(t, n, e_lat)</code></label>
+      <label><input type="checkbox" id="vis-cw" checked><span class="swatch" style="background:var(--blue)"></span> F5 <code>chassis_world</code> (旋转 Δ)</label>
+      <label><input type="checkbox" id="vis-robot" checked><span class="swatch" style="background:var(--purple)"></span> F6 车体系 + F7 雷达系 (随 yaw)</label>
+    </div>
+  </section>
+
+  <!-- 3. 右栏：参数控制 + 实时矩阵算式 + 30B 帧 -->
+  <section class="card">
+    <h2>③ 实时参数与变换算式（与 C++ 源码同口径）</h2>
+    <p class="sub">
+      换算公式严格对应 <code>SerialChassis.hpp</code>（<code>95.48 stick/(m/s) + 10.9</code>）、<code>ActuatorMap.hpp</code>（C1 下限 30 / C5 矢量死区）与 <code>Tracker.hpp</code>（FF+FB）。
+    </p>
+
+    <div class="ctrl-group">
+      <div class="ctrl-title">参考路径 / 四方向闭环（对标 closed-jog.py）</div>
+      <div class="dir-bar">
+        <button class="btn" data-path="+x">+x 直线</button>
+        <button class="btn" data-path="-x">-x 直线</button>
+        <button class="btn on" data-path="+y">+y 直线</button>
+        <button class="btn" data-path="-y">-y 直线</button>
+      </div>
+      <div class="presets" style="margin-bottom:4px">
+        <button class="btn" data-path="tst3">tst3 折线</button>
+        <button class="btn" data-path="arctan">arctan 曲线</button>
+        <button class="btn" id="btn-reset-pos">小车复位到起点</button>
+      </div>
+    </div>
+
+    <div class="ctrl-group">
+      <div class="ctrl-title">核心角度与状态滑块</div>
+      <div class="row">
+        <label>帧间夹角 <code>Δ</code> (deg)</label>
+        <input type="range" class="blue" id="sl-delta" min="-180" max="180" step="0.5" value="0">
+        <output id="out-delta">0.0°</output>
+      </div>
+      <div class="row">
+        <label>车体实时 <code>yaw</code> (deg)</label>
+        <input type="range" class="purple" id="sl-yaw" min="-180" max="180" step="1" value="0">
+        <output id="out-yaw">0°</output>
+      </div>
+      <div class="row">
+        <label>雷达装配角 <code>ψ</code> (deg)</label>
+        <input type="range" class="orange" id="sl-psi" min="-180" max="180" step="1" value="0">
+        <output id="out-psi">0°</output>
+      </div>
+      <div class="row">
+        <label>巡航速度 <code>v</code> (m/s)</label>
+        <input type="range" id="sl-speed" min="0.10" max="0.50" step="0.01" value="0.28">
+        <output id="out-speed">0.28 m/s</output>
+      </div>
+      <div class="row">
+        <label>相对起点 <code>x0</code> (m)</label>
+        <input type="range" class="cyan" id="sl-x0" min="-0.8" max="0.8" step="0.05" value="0">
+        <output id="out-x0">0.00 m</output>
+      </div>
+      <div class="row">
+        <label>相对起点 <code>y0</code> (m)</label>
+        <input type="range" class="cyan" id="sl-y0" min="-0.8" max="0.8" step="0.05" value="0">
+        <output id="out-y0">0.00 m</output>
+      </div>
+
+      <label class="toggle-row danger-box">
+        <input type="checkbox" id="chk-c4">
+        <div>
+          <b>复现 C4 错误：把 <code>yaw</code> 叠进 <code>Δ</code>（<code>GPS_FRAME_DELTA_FROM_YAW=1</code>）</b>
+          <span>开启后上位机多减一次 <code>yaw</code>，下位机再减一次 <code>yaw</code>，画布上的红色虚线箭头即实车跑偏方向。</span>
+        </div>
+      </label>
+    </div>
+
+    <div class="kv-grid">
+      <div class="kv">
+        <em>F4 Frenet 投影 (s, e_lat)</em>
+        <b id="kv-frenet" style="color:var(--orange)">s=0.00m, e=0.00m</b>
+        <small id="kv-frenet-note">在路径正中，切向 φ_ref=90.0°</small>
+      </div>
+      <div class="kv">
+        <em>F2 期望世界速度 (vx, vy)</em>
+        <b id="kv-vworld" style="color:var(--green)">(0.000, 0.280)</b>
+        <small id="kv-vworld-note">φ_cmd=90.0° (camera_init)</small>
+      </div>
+      <div class="kv">
+        <em>F5 底盘世界摇杆 (stick_x, y)</em>
+        <b id="kv-stick" style="color:var(--blue)">(0.00, 37.63)</b>
+        <small id="kv-stick-note">|stick|=37.63（C1≥30, ≤60）</small>
+      </div>
+      <div class="kv">
+        <em>F6 固件车体速度 (v_rx, v_ry)</em>
+        <b id="kv-robot" style="color:var(--purple)">(0.000, 0.280)</b>
+        <small id="kv-robot-note">由下位机按 -yaw 实时解算</small>
+      </div>
+    </div>
+
+    <div class="math-box" id="math-box"></div>
+
+    <div style="margin-top:10px">
+      <div class="ctrl-title" style="display:flex;justify-content:space-between;align-items:center">
+        <span>实发 30 字节串口帧（<code>chassis_protocol::encode</code>）</span>
+        <span id="frame-status" class="badge green">VALID · C5 矢量保向</span>
+      </div>
+      <div class="frame-bytes" id="frame-bytes"></div>
+    </div>
+  </section>
+
+  <!-- 4. 全 8 套坐标系详细卡片 -->
+  <section class="card span2">
+    <h2>④ 仓库中全部 8 套坐标系百科（按层次分类）</h2>
+    <p class="sub">
+      所有坐标系均遵循右手定则（Z 轴向上，俯视逆时针旋转为正角度）；唯一需要警惕轴向/单位差异的是 <b>F8 底盘板载 IMU（0xEF 帧）</b>。
+    </p>
+    <div class="frame-cards" id="frame-cards">
+      <article class="fcard" data-card="field">
+        <div class="fcard-head">
+          <h3>F1 · 场地系 / 地图系 (<code>field</code> / <code>map</code>)</h3>
+          <span class="badge">全局静态</span>
+        </div>
+        <dl>
+          <dt>锚定时刻</dt><dd>赛场物理原点，或 <code>slam_ws/maps/prior_map.pcd</code> 先验图坐标系</dd>
+          <dt>代码位置</dt><dd><code>Gps_node.cpp</code> (<code>tst_path_3</code>)、<code>Map/map.h</code>、<code>slam_toolbox</code></dd>
+          <dt>典型数值</dt><dd><code>tst_path_3</code> 起点 <code>(10.65, 0.35)</code> → 终点 <code>(9.25, 1.90)</code> m</dd>
+          <dt>与下层关系</dt><dd>无全局重定位时，减去摆放起点平移为 <code>tst_path_3_odom</code>（起点归 <code>(0,0)</code>）</dd>
+        </dl>
+      </article>
+
+      <article class="fcard active" data-card="odom">
+        <div class="fcard-head">
+          <h3>F2 · LIO 世界系 (<code>camera_init</code>)</h3>
+          <span class="badge green">控制主系 ★</span>
+        </div>
+        <dl>
+          <dt>锚定时刻</dt><dd><b>FAST_LIO 启动初始化那一刻</b>的雷达 IMU 位姿（开机即 <code>(0,0)</code>、<code>yaw≡0</code>）</dd>
+          <dt>代码位置</dt><dd><code>/Odometry</code>、<code>Sensor.cpp</code>、<code>Gps_node.cpp</code>、<code>PathLib.hpp</code></dd>
+          <dt>单位方向</dt><dd>米 (m)、弧度 (rad)，Z 向上，逆时针为正；10 Hz</dd>
+          <dt>注意</dt><dd>旧 <code>/odom_map</code> 只是改名中继（数值相同），现已退役；防双 FAST_LIO 污染</dd>
+        </dl>
+      </article>
+
+      <article class="fcard" data-card="rel">
+        <div class="fcard-head">
+          <h3>F3 · 相对起点路径子系 (<code>relative_start</code>)</h3>
+          <span class="badge cyan">只平移不旋转</span>
+        </div>
+        <dl>
+          <dt>锚定时刻</dt><dd>单次跑测收到<b>首帧有效 <code>/Odometry</code></b> <code>(x0, y0)</code> 时锁定</dd>
+          <dt>代码位置</dt><dd><code>PathLib.hpp::translatePath()</code>、<code>Gps_node.cpp</code>、<code>closed-jog.py</code></dd>
+          <dt>作用</dt><dd>坐标轴与 <code>camera_init</code> 平行，把路径起点平移到车当前位置</dd>
+          <dt>为何需要</dt><dd>四方向连续跑 <code>+y → -y → +x → -x</code> 时原地往返，不会触发 <code>start_offtrack</code></dd>
+        </dl>
+      </article>
+
+      <article class="fcard" data-card="frenet">
+        <div class="fcard-head">
+          <h3>F4 · Frenet 路径局部系 <code>(s, e_lat)</code></h3>
+          <span class="badge orange">控制律内系</span>
+        </div>
+        <dl>
+          <dt>锚定方式</dt><dd>小车位置在参考折线/arctan 上的最近正交投影点 <code>Q(s)</code></dd>
+          <dt>代码位置</dt><dd><code>PathLib.hpp::projectPolyline()</code>、<code>Tracker.hpp::computeTracker()</code></dd>
+          <dt>符号定义</dt><dd><code>s</code> 沿路径切向增加；<code>e_lat &gt; 0</code> 表示车在切向<b>左侧</b>，<code>&lt; 0</code> 在右侧</dd>
+          <dt>输出</dt><dd>经 Stanley <code>φ_cmd = φ_ref − atan2(k_lat·e_lat, v)</code> 转回 <code>camera_init</code> 速度</dd>
+        </dl>
+      </article>
+
+      <article class="fcard" data-card="chassis_world">
+        <div class="fcard-head">
+          <h3>F5 · 底盘世界系 (<code>chassis_world</code>)</h3>
+          <span class="badge blue">串口协议系 ★</span>
+        </div>
+        <dl>
+          <dt>锚定时刻</dt><dd><b>底盘上电瞬间</b>（且 <code>HI14_YAW_INIT_DEG=180°</code>，0°=上电车头反方向）</dd>
+          <dt>代码位置</dt><dd><code>SerialChassis.hpp</code>、<code>ActuatorMap.hpp</code>、下位机 <code>input_world_velocity</code></dd>
+          <dt>量纲</dt><dd>摇杆量 <code>stick ∈ [-150, 150]</code>（实测 <code>95.5 stick/(m/s) + 10.9</code> 死区）</dd>
+          <dt>失效条件</dt><dd>底盘断电，或串口<b>断帧 &gt; 200 ms</b> 回落遥控器重锚 → 必须重标 <code>Δ</code>！</dd>
+        </dl>
+      </article>
+
+      <article class="fcard" data-card="chassis_robot">
+        <div class="fcard-head">
+          <h3>F6 · 底盘车体系 (<code>chassis_robot</code>)</h3>
+          <span class="badge purple">固件内部系</span>
+        </div>
+        <dl>
+          <dt>锚定方式</dt><dd>固连在底盘车体上，随车头实时旋转</dd>
+          <dt>代码位置</dt><dd><code>lower_ws/dm_demo</code> 固件 <code>Coordinate_Transform_World_To_Robot(-yaw)</code></dd>
+          <dt>航向锁</dt><dd><code>CHASSIS_YAW_HOLD=1</code> 时陀螺仪 PID 自动锁死车头，会丢弃上位机 <code>z</code></dd>
+          <dt>红线</dt><dd>上位机严禁再做 <code>bodyFrame()</code> 或 <code>FROM_YAW=1</code>，否则旋转扣两次</dd>
+        </dl>
+      </article>
+
+      <article class="fcard" data-card="lidar_body">
+        <div class="fcard-head">
+          <h3>F7 · 雷达/IMU 机体系 (<code>body</code> / <code>livox</code>)</h3>
+          <span class="badge pink">传感器 A</span>
+        </div>
+        <dl>
+          <dt>锚定方式</dt><dd>固连在 Livox MID360 雷达外壳，外参 <code>T=[-0.011,-0.023,0.044]m, R=I</code></dd>
+          <dt>代码位置</dt><dd><code>/livox/imu</code> (200 Hz)、<code>/livox/lidar</code>、<code>config/fastlio_mid360.yaml</code></dd>
+          <dt>单位</dt><dd>角速度 <code>rad/s</code>、线加速度 <code>m/s²</code>（静止模长 ≈ 9.81 m/s²）</dd>
+          <dt>与车体角</dt><dd>与底盘机械装配夹角记为 <code>ψ</code>，由 <code>imu3-probe.py</code> 三源复核</dd>
+        </dl>
+      </article>
+
+      <article class="fcard" data-card="chassis_imu">
+        <div class="fcard-head">
+          <h3>F8 · 底盘板载 IMU 系 (<code>0xEF</code> 帧)</h3>
+          <span class="badge orange">传感器 B</span>
+        </div>
+        <dl>
+          <dt>锚定方式</dt><dd>固连在底盘 STM32 主控板，27 字节 <code>0xEF</code> 上行帧 @ 20 Hz</dd>
+          <dt>代码位置</dt><dd><code>scripts/imu3-probe.py</code>、<code>docs/psi-3src-assertion.md</code></dd>
+          <dt>单位陷阱</dt><dd><code>gyr</code> 为 <b>deg/s</b>（×π/180→rad/s），<code>acc</code> 为 <b>G</b>（×9.80665→m/s²）</dd>
+          <dt>符号现状</dt><dd><code>gyr_z</code> 逆时针为正已统一；<code>acc</code> 三轴符号尚未与车体统一</dd>
+        </dl>
+      </article>
+
+      <article class="fcard" data-card="xbox">
+        <div class="fcard-head">
+          <h3>旁路 · Xbox 手柄输入系 (<code>/joy</code>)</h3>
+          <span class="badge blue">直控旁路</span>
+        </div>
+        <dl>
+          <dt>锚定方式</dt><dd>手柄物理摇杆归一化值 <code>[-1, +1]</code>（LX/LY→x/y，RX→z，RT 提速）</dd>
+          <dt>代码位置</dt><dd><code>XboxLogic.hpp</code>、<code>xbox_node.cpp</code>、<code>examples/xbox_joy_demo/</code></dd>
+          <dt>直通链路</dt><dd>跳过 FAST_LIO 与 <code>Δ</code>，经死区/斜坡直接编码为 <code>radar_msg</code> 发往底盘世界系</dd>
+          <dt>注意</dt><dd><code>teleop_xbox.launch.py</code> 只发 <code>/cmd_vel</code>（仓库无节点接它），直控用 <code>xbox_node</code></dd>
+        </dl>
+      </article>
+    </div>
+  </section>
+
+  <!-- 5. 容易混淆的三个角度符号对照 + 实操踩坑 -->
+  <section class="card">
+    <h2>⑤ 三个容易混用的角度：<code>Δ</code> vs <code>yaw (θ)</code> vs <code>ψ</code></h2>
+    <p class="sub">历史文档和代码里同时出现过这三个符号，它们物理含义完全不同：</p>
+    <table class="cmp">
+      <thead>
+        <tr>
+          <th>符号 / 参数</th>
+          <th>连接哪两个系</th>
+          <th>是否随运动变化</th>
+          <th>何时变化 / 怎么测</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>Δ</code><br><code>frame_delta_deg</code><br>旧名 <code>theta_cw</code></td>
+          <td><code>camera_init</code> ↔ <code>chassis_world</code></td>
+          <td><span class="badge green">单次上电内常量</span></td>
+          <td>底盘断电或断帧 &gt;200 ms 会重锚；用 <code>straight-y.py --frame chassis --measure</code> 量 <code>Δ = θ − 90°</code></td>
+        </tr>
+        <tr>
+          <td><code>yaw</code> / <code>θ</code></td>
+          <td><code>camera_init</code> ↔ 车体/雷达实时朝向</td>
+          <td><span class="badge purple">实时变化</span></td>
+          <td>来自 <code>/Odometry</code> 四元数；<b>不要</b>拿来旋 <code>radar_msg</code>（底盘固件自己旋）</td>
+        </tr>
+        <tr>
+          <td><code>ψ</code></td>
+          <td>雷达机体系 ↔ 底盘车体系</td>
+          <td><span class="badge pink">机械刚性常量</span></td>
+          <td>取决于雷达安装支架；需用 <code>imu3-probe.py</code> 满足 A1–A7 断言后才可确认</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="cmd-line"># 上车标定 Δ（最快单脉冲，车走 ~0.29 m）
+python3 scripts/straight-y.py --frame chassis --stick 30 --duration 1.2 --measure
+# 读出位移方向角 θ → Δ = θ - 90°，写入环境变量并预演四方向闭环：
+export GPS_FRAME_DELTA_DEG=&lt;Δ&gt;
+scripts/closed-jog.py --dir +y --distance 1.0 --dry-run</div>
+  </section>
+
+  <section class="card">
+    <h2>⑥ 四大高频坐标系踩坑速查</h2>
+    <p class="sub">以下每条都对应仓库里真实踩过并写入断言/CI 的历史故障：</p>
+    <div class="pitfalls">
+      <div class="pit">
+        <b>1. C4 重复扣旋转（车走成螺旋或反向）</b>
+        <p>上位机开启 <code>GPS_FRAME_DELTA_FROM_YAW=1</code> 或调用旧 <code>bodyFrame()</code> 时，上位机减一次 <code>yaw</code>，下位机固件再减一次 <code>yaw</code>。现已在 <code>Gps_node.cpp</code> 启动断言与 CI <code>audit</code> 双重封禁。</p>
+      </div>
+      <div class="pit">
+        <b>2. 串口断帧 &gt; 200 ms 导致 Δ 当场作废</b>
+        <p>底盘 200 ms 没收到串口帧会回落遥控器并把当前朝向重新锚定为底盘世界系零点。标完 <code>Δ</code> 后若掉电或长时间断帧，直接沿用旧 <code>Δ</code> 会朝错误方向发车。</p>
+      </div>
+      <div class="pit warn">
+        <b>3. 双 IMU 单位/轴向混用（差 57.3× 或 9.8×）</b>
+        <p><code>/livox/imu</code> 输出 <code>rad/s</code> 和 <code>m/s²</code>；底盘 <code>0xEF</code> 帧输出 <code>deg/s</code> 和 <code>G</code>，且 <code>acc</code> 三轴符号尚未统一。做三源对齐必须先过 <code>imu3-probe.py</code> A1 静止自检。</p>
+      </div>
+      <div class="pit warn">
+        <b>4. 逐轴死区扭曲方向 &amp; 绝对起点误中止</b>
+        <p>旧版按轴分别加 10.9 死区会在 15° 斜向扭偏 10.9°（现已默认 <code>vector_deadzone=true</code>）；四方向原地往返必须开启 <code>relative_start</code>，否则离开 (0,0) 后立刻 <code>start_offtrack</code>。</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+(() => {
+  const PI = Math.PI;
+  const DEG2RAD = PI / 180;
+  const RAD2DEG = 180 / PI;
+
+  // 与 Chassis/SerialChassis.hpp 唯一真值源一致
+  const K_STICK_FULL = 150.0;
+  const K_VEL_FULL = 1.571;
+  const K_DEADZONE = 10.9;
+  const K_MIN_STICK = 30.0;
+  const K_MAX_STICK = 60.0;
+  const K_LAT = 1.5;
+
+  // 世界坐标 (m) -> SVG 像素（1 m = 130 px，+x 向右，+y 向上）
+  const SCALE = 130;
+  const toSvg = (x, y) => [x * SCALE, -y * SCALE];
+  const fromSvg = (sx, sy) => [sx / SCALE, -sy / SCALE];
+
+  const wrapAngle = (a) => {
+    let r = (a + PI) % (2 * PI);
+    if (r <= 0) r += 2 * PI;
+    return r - PI;
+  };
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+  // 生成参考路径（与 Nav/PathLib.hpp 同源）
+  function buildPath(kind, x0, y0) {
+    let pts = [];
+    if (kind === '+x') pts = [[0, 0], [0.5, 0], [1.0, 0]];
+    else if (kind === '-x') pts = [[0, 0], [-0.5, 0], [-1.0, 0]];
+    else if (kind === '+y') pts = [[0, 0], [0, 0.5], [0, 1.0]];
+    else if (kind === '-y') pts = [[0, 0], [0, -0.5], [0, -1.0]];
+    else if (kind === 'tst3') {
+      pts = [[0, 0], [0, 0.65], [0, 1.10], [-0.45, 1.10], [-1.00, 1.10], [-1.40, 1.10], [-1.40, 1.55]];
+      // 缩放到沙盘舒适范围 (0.75)
+      pts = pts.map(([x, y]) => [x * 0.75, y * 0.75]);
+    } else if (kind === 'arctan') {
+      const s1 = 1.0077, w1 = 0.0347, s2 = 2.2737, w2 = 0.0414, sEnd = 2.666;
+      const sc = 0.72;
+      const F = (u, w) => 0.5 + Math.atan(u / w) / PI;
+      const phiAt = (s) => PI / 2 + (PI / 2) * (F(s - s1 * sc, w1 * sc) - F(s - s2 * sc, w2 * sc));
+      let x = 0, y = 0, s = 0, step = 0.04;
+      pts.push([0, 0]);
+      while (s < sEnd * sc - 1e-5) {
+        const ds = Math.min(step, sEnd * sc - s);
+        const pm = phiAt(s + 0.5 * ds);
+        x += ds * Math.cos(pm);
+        y += ds * Math.sin(pm);
+        s += ds;
+        pts.push([x, y]);
+      }
+    }
+    return pts.map(([x, y]) => [x + x0, y + y0]);
+  }
+
+  function projectPolyline(px, py, path) {
+    let acc = 0, bestD = Infinity, best = null;
+    for (let i = 0; i + 1 < path.length; i++) {
+      const [ax, ay] = path[i], [bx, by] = path[i + 1];
+      const dx = bx - ax, dy = by - ay;
+      const l2 = dx * dx + dy * dy;
+      if (l2 < 1e-12) continue;
+      const len = Math.sqrt(l2);
+      const t = clamp(((px - ax) * dx + (py - ay) * dy) / l2, 0, 1);
+      const qx = ax + t * dx, qy = ay + t * dy;
+      const d = Math.hypot(px - qx, py - qy);
+      if (d <= bestD + 1e-6) {
+        bestD = Math.min(bestD, d);
+        const tx = dx / len, ty = dy / len;
+        best = {
+          s: acc + t * len,
+          e_lat: tx * (py - qy) - ty * (px - qx),
+          phi_ref: Math.atan2(dy, dx),
+          qx, qy
+        };
+      }
+      acc += len;
+    }
+    return { ...(best || { s: 0, e_lat: 0, phi_ref: 0, qx: 0, qy: 0 }), s_total: acc };
+  }
+
+  function worldVelToStickScalar(v) {
+    if (Math.abs(v) < 1e-6) return 0;
+    const m = Math.abs(v) * (K_STICK_FULL / K_VEL_FULL) + K_DEADZONE;
+    return Math.min(m, K_STICK_FULL) * (v > 0 ? 1 : -1);
+  }
+
+  function encodeRadarFrame(sx, sy, sz) {
+    const buf = new Uint8Array(30);
+    const dv = new DataView(buf.buffer);
+    buf[0] = 0xFF;
+    dv.setFloat32(1, sx, true);
+    dv.setFloat32(5, sy, true);
+    dv.setFloat32(9, sz, true);
+    dv.setFloat32(13, 0, true);
+    dv.setFloat32(17, 0, true);
+    dv.setFloat32(21, 0, true);
+    buf[25] = 0; buf[26] = 0; buf[27] = 0;
+    let sum = 0;
+    for (let i = 1; i <= 27; i++) sum = (sum + buf[i]) & 0xFF;
+    buf[28] = sum;
+    buf[29] = 0xFE;
+    return buf;
+  }
+
+  // 全局状态
+  const state = {
+    pathKind: '+y',
+    deltaDeg: 0,
+    yawDeg: 0,
+    psiDeg: 0,
+    speed: 0.28,
+    x0: 0,
+    y0: 0,
+    rx: -0.18,
+    ry: 0.35,
+    c4Bug: false,
+    focusFrame: 'odom',
+    vis: { field: true, odom: true, frenet: true, cw: true, robot: true }
+  };
+
+  // DOM 引用
+  const svg = document.getElementById('scene');
+  const slDelta = document.getElementById('sl-delta');
+  const slYaw   = document.getElementById('sl-yaw');
+  const slPsi   = document.getElementById('sl-psi');
+  const slSpeed = document.getElementById('sl-speed');
+  const slX0    = document.getElementById('sl-x0');
+  const slY0    = document.getElementById('sl-y0');
+  const chkC4   = document.getElementById('chk-c4');
+
+  function syncControlsFromState() {
+    slDelta.value = state.deltaDeg;
+    slYaw.value   = state.yawDeg;
+    slPsi.value   = state.psiDeg;
+    slSpeed.value = state.speed;
+    slX0.value    = state.x0;
+    slY0.value    = state.y0;
+    chkC4.checked = state.c4Bug;
+
+    document.getElementById('out-delta').textContent = `${state.deltaDeg.toFixed(1)}°`;
+    document.getElementById('out-yaw').textContent   = `${state.yawDeg.toFixed(0)}°`;
+    document.getElementById('out-psi').textContent   = `${state.psiDeg.toFixed(0)}°`;
+    document.getElementById('out-speed').textContent = `${state.speed.toFixed(2)} m/s`;
+    document.getElementById('out-x0').textContent    = `${state.x0.toFixed(2)} m`;
+    document.getElementById('out-y0').textContent    = `${state.y0.toFixed(2)} m`;
+
+    document.querySelectorAll('[data-path]').forEach((b) => {
+      b.classList.toggle('on', b.dataset.path === state.pathKind);
+    });
+  }
+
+  function svgEl(tag, attrs = {}, text = null) {
+    const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    if (text !== null) el.textContent = text;
+    return el;
+  }
+
+  function drawArrow(parent, x1, y1, x2, y2, color, width = 2.2, dash = '', label = '', labelOff = [8, -6]) {
+    const [sx1, sy1] = toSvg(x1, y1);
+    const [sx2, sy2] = toSvg(x2, y2);
+    const dx = sx2 - sx1, dy = sy2 - sy1;
+    const len = Math.hypot(dx, dy);
+    if (len < 2) return;
+    const ux = dx / len, uy = dy / len;
+    const ah = Math.min(9, len * 0.45);
+    const aw = ah * 0.55;
+    const lx = sx2 - ux * ah, ly = sy2 - uy * ah;
+
+    const lineAttrs = { x1: sx1, y1: sy1, x2: lx, y2: ly, stroke: color, 'stroke-width': width, 'stroke-linecap': 'round' };
+    if (dash) lineAttrs['stroke-dasharray'] = dash;
+    parent.appendChild(svgEl('line', lineAttrs));
+
+    const p1 = `${sx2},${sy2}`;
+    const p2 = `${lx - uy * aw},${ly + ux * aw}`;
+    const p3 = `${lx + uy * aw},${ly - ux * aw}`;
+    parent.appendChild(svgEl('polygon', { points: `${p1} ${p2} ${p3}`, fill: color }));
+
+    if (label) {
+      parent.appendChild(svgEl('text', {
+        x: sx2 + labelOff[0],
+        y: sy2 + labelOff[1],
+        fill: color,
+        'font-size': 11,
+        'font-family': 'var(--mono)',
+        'font-weight': 700
+      }, label));
+    }
+  }
+
+  function drawAxes(parent, ox, oy, angleRad, lenM, color, lx, ly, dash = '', opacity = 0.95) {
+    const g = svgEl('g', { opacity });
+    const c = Math.cos(angleRad), s = Math.sin(angleRad);
+    drawArrow(g, ox, oy, ox + lenM * c, oy + lenM * s, color, 2.0, dash, lx, [6, 4]);
+    drawArrow(g, ox, oy, ox - lenM * s, oy + lenM * c, color, 1.5, dash || '4 3', ly, [6, -4]);
+    parent.appendChild(g);
+  }
+
+  function render() {
+    syncControlsFromState();
+    const path = buildPath(state.pathKind, state.x0, state.y0);
+    const proj = projectPolyline(state.rx, state.ry, path);
+
+    // FF+FB 控制律（与 Tracker.hpp 同源）
+    const corr = clamp(Math.atan2(K_LAT * proj.e_lat, state.speed), -PI / 4, PI / 4);
+    const phiCmd = wrapAngle(proj.phi_ref - corr);
+    const vxW = state.speed * Math.cos(phiCmd);
+    const vyW = state.speed * Math.sin(phiCmd);
+
+    // 单次 Δ 旋转（或复现 C4 错误：多减一个 yaw）
+    const deltaRad = state.deltaDeg * DEG2RAD;
+    const yawRad = state.yawDeg * DEG2RAD;
+    const psiRad = state.psiDeg * DEG2RAD;
+    const usedDelta = state.c4Bug ? (deltaRad + yawRad) : deltaRad;
+
+    const cD = Math.cos(usedDelta), sD = Math.sin(usedDelta);
+    const cxVel =  vxW * cD + vyW * sD;
+    const cyVel = -vxW * sD + vyW * cD;
+
+    // C5 矢量死区 + C1 下限 30 + 60 限幅
+    const vMag = Math.hypot(vxW, vyW);
+    let stickMag = clamp(worldVelToStickScalar(vMag), K_MIN_STICK, K_MAX_STICK);
+    const cMag = Math.hypot(cxVel, cyVel);
+    const stickX = cMag > 1e-6 ? stickMag * (cxVel / cMag) : 0;
+    const stickY = cMag > 1e-6 ? stickMag * (cyVel / cMag) : 0;
+
+    // 下位机固件：将收到的底盘世界速度按 -yaw_hi14 转到车体系（实际运动方向）
+    // 固件世界系相对 camera_init 的真实角度恒为 deltaRad（不是 usedDelta）
+    // 所以车体收到的 (cxVel, cyVel) 在 camera_init 里实际产生的物理世界速度为 R(+deltaRad) * (cxVel, cyVel)
+    const cReal = Math.cos(deltaRad), sReal = Math.sin(deltaRad);
+    const actualVxW = cReal * cxVel - sReal * cyVel;
+    const actualVyW = sReal * cxVel + cReal * cyVel;
+
+    // 车体系内速度（物理世界速度按 -yawRad 旋到车体系）
+    const cY = Math.cos(yawRad), sY = Math.sin(yawRad);
+    const vRx =  cY * actualVxW + sY * actualVyW;
+    const vRy = -sY * actualVxW + cY * actualVyW;
+
+    // ---- 绘制 SVG ----
+    svg.innerHTML = '';
+
+    // 网格 (每 0.5 m)
+    const gridG = svgEl('g', { stroke: '#15222c', 'stroke-width': 1 });
+    for (let m = -2.0; m <= 2.01; m += 0.5) {
+      const [sx] = toSvg(m, 0);
+      const [, sy] = toSvg(0, m);
+      gridG.appendChild(svgEl('line', { x1: sx, y1: -230, x2: sx, y2: 230 }));
+      gridG.appendChild(svgEl('line', { x1: -260, y1: sy, x2: 260, y2: sy }));
+    }
+    svg.appendChild(gridG);
+
+    // F1 场地参考偏移角标
+    if (state.vis.field) {
+      const fg = svgEl('g', { opacity: 0.72 });
+      drawAxes(fg, -1.75, -1.45, 0, 0.42, '#64748b', 'field +X', 'field +Y', '2 3');
+      const [fx, fy] = toSvg(-1.75, -1.45);
+      fg.appendChild(svgEl('text', {
+        x: fx + 4, y: fy + 15, fill: '#94a3b8', 'font-size': 10, 'font-family': 'var(--mono)'
+      }, 'tst_path_3 原点偏移 (+10.65, +0.35)'));
+      svg.appendChild(fg);
+    }
+
+    // F2 camera_init (/Odometry) 主坐标轴
+    if (state.vis.odom) {
+      drawAxes(svg, 0, 0, 0, 0.85, '#4ade80', '+X (odom)', '+Y (odom)');
+      const [ox, oy] = toSvg(0, 0);
+      svg.appendChild(svgEl('circle', { cx: ox, cy: oy, r: 4, fill: '#4ade80' }));
+    }
+
+    // F5 chassis_world 底盘世界系坐标轴（与 odom 夹角 Δ）
+    if (state.vis.cw) {
+      drawAxes(svg, 0, 0, deltaRad, 0.78, '#60a5fa', '+Cx (底盘世界)', '+Cy', '');
+      // 画 Δ 夹角圆弧
+      if (Math.abs(state.deltaDeg) > 2) {
+        const rPx = 44;
+        const endX = rPx * Math.cos(deltaRad);
+        const endY = -rPx * Math.sin(deltaRad);
+        const largeArc = Math.abs(state.deltaDeg) > 180 ? 1 : 0;
+        const sweep = state.deltaDeg > 0 ? 0 : 1; // SVG y 向下，逆时针 sweep=0
+        svg.appendChild(svgEl('path', {
+          d: `M ${rPx} 0 A ${rPx} ${rPx} 0 ${largeArc} ${sweep} ${endX} ${endY}`,
+          fill: 'none', stroke: '#60a5fa', 'stroke-width': 1.8, 'stroke-dasharray': '3 2'
+        }));
+        const mid = deltaRad * 0.5;
+        svg.appendChild(svgEl('text', {
+          x: (rPx + 14) * Math.cos(mid) - 10,
+          y: -(rPx + 14) * Math.sin(mid) + 4,
+          fill: '#60a5fa', 'font-size': 11, 'font-family': 'var(--mono)', 'font-weight': 700
+        }, `Δ=${state.deltaDeg.toFixed(1)}°`));
+      }
+    }
+
+    // F3 相对起点标记
+    if (Math.abs(state.x0) > 1e-3 || Math.abs(state.y0) > 1e-3) {
+      const [sx0, sy0] = toSvg(state.x0, state.y0);
+      drawArrow(svg, 0, 0, state.x0, state.y0, '#22d3ee', 1.4, '4 3', '');
+      svg.appendChild(svgEl('circle', { cx: sx0, cy: sy0, r: 4.5, fill: '#22d3ee' }));
+      svg.appendChild(svgEl('text', {
+        x: sx0 + 7, y: sy0 + 13, fill: '#22d3ee', 'font-size': 10.5, 'font-family': 'var(--mono)'
+      }, `相对起点 (${state.x0.toFixed(2)}, ${state.y0.toFixed(2)})`));
+    }
+
+    // 参考路径
+    const polyPts = path.map(([x, y]) => toSvg(x, y).join(',')).join(' ');
+    svg.appendChild(svgEl('polyline', {
+      points: polyPts, fill: 'none', stroke: '#fbbf24', 'stroke-width': 2.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: 0.9
+    }));
+    const [gx, gy] = toSvg(path[path.length - 1][0], path[path.length - 1][1]);
+    svg.appendChild(svgEl('circle', { cx: gx, cy: gy, r: 5, fill: 'none', stroke: '#fbbf24', 'stroke-width': 2 }));
+
+    // F4 Frenet (Q, t, n, e_lat)
+    if (state.vis.frenet) {
+      const [qx, qy] = toSvg(proj.qx, proj.qy);
+      const [rxp, ryp] = toSvg(state.rx, state.ry);
+      // 垂线 e_lat
+      svg.appendChild(svgEl('line', {
+        x1: qx, y1: qy, x2: rxp, y2: ryp,
+        stroke: '#fbbf24', 'stroke-width': 1.8, 'stroke-dasharray': '4 3'
+      }));
+      svg.appendChild(svgEl('circle', { cx: qx, cy: qy, r: 3.8, fill: '#fbbf24' }));
+      // Frenet 切向/法向短轴
+      drawAxes(svg, proj.qx, proj.qy, proj.phi_ref, 0.34, '#fbbf24', 't(切向)', 'n(+左)', '', 0.9);
+      if (Math.abs(proj.e_lat) > 0.02) {
+        svg.appendChild(svgEl('text', {
+          x: (qx + rxp) / 2 + 6, y: (qy + ryp) / 2 - 4,
+          fill: '#fbbf24', 'font-size': 11, 'font-family': 'var(--mono)', 'font-weight': 700
+        }, `e_lat=${proj.e_lat >= 0 ? '+' : ''}${proj.e_lat.toFixed(2)}m`));
+      }
+    }
+
+    // F6 车体图形 + F7 雷达机体系
+    const [rxp, ryp] = toSvg(state.rx, state.ry);
+    const robotG = svgEl('g', { transform: `translate(${rxp},${ryp}) rotate(${-state.yawDeg})` });
+    robotG.appendChild(svgEl('rect', {
+      x: -22, y: -16, width: 44, height: 32, rx: 6,
+      fill: 'rgba(192, 132, 252, .16)', stroke: '#c084fc', 'stroke-width': 2
+    }));
+    // 车头朝向三角
+    robotG.appendChild(svgEl('polygon', {
+      points: '22,0 12,-7 12,7', fill: '#c084fc'
+    }));
+    svg.appendChild(robotG);
+
+    if (state.vis.robot) {
+      drawAxes(svg, state.rx, state.ry, yawRad, 0.45, '#c084fc', '+x_robot', '+y_robot', '', 0.92);
+      if (Math.abs(state.psiDeg) > 1) {
+        drawAxes(svg, state.rx, state.ry, yawRad + psiRad, 0.36, '#f472b6', '+x_lidar(ψ)', '', '2 2', 0.9);
+      }
+    }
+
+    // 速度矢量可视化（放大 2.2 倍便于观察）
+    const vScale = 2.0;
+    drawArrow(svg, state.rx, state.ry, state.rx + vxW * vScale, state.ry + vyW * vScale,
+              '#4ade80', 2.8, '', 'v_cmd (期望)', [8, -8]);
+
+    // 若开启 C4 错误，画出实车实际跑飞的方向
+    if (state.c4Bug && Math.abs(state.yawDeg) > 1) {
+      drawArrow(svg, state.rx, state.ry, state.rx + actualVxW * vScale, state.ry + actualVyW * vScale,
+                '#f87171', 2.8, '5 3', '实车跑飞！(多扣一次yaw)', [8, 14]);
+    }
+
+    // 可拖拽控制手柄圆点
+    svg.appendChild(svgEl('circle', {
+      cx: rxp, cy: ryp, r: 7, fill: '#0b1117', stroke: '#e7f0f5', 'stroke-width': 2, id: 'drag-handle'
+    }));
+
+    // ---- 更新右侧数值与公式 ----
+    const sideText = Math.abs(proj.e_lat) < 0.01 ? '在路径上' : (proj.e_lat > 0 ? '偏左(+)' : '偏右(-)');
+    document.getElementById('kv-frenet').textContent =
+      `s=${proj.s.toFixed(2)}m, e=${proj.e_lat >= 0 ? '+' : ''}${proj.e_lat.toFixed(2)}m`;
+    document.getElementById('kv-frenet-note').textContent =
+      `${sideText} · 切向 φ_ref=${(proj.phi_ref * RAD2DEG).toFixed(1)}°`;
+
+    document.getElementById('kv-vworld').textContent = `(${vxW.toFixed(3)}, ${vyW.toFixed(3)}) m/s`;
+    document.getElementById('kv-vworld-note').textContent =
+      `φ_cmd=${(phiCmd * RAD2DEG).toFixed(1)}° (纠偏 ${(-corr * RAD2DEG).toFixed(1)}°)`;
+
+    document.getElementById('kv-stick').textContent = `(${stickX.toFixed(2)}, ${stickY.toFixed(2)})`;
+    document.getElementById('kv-stick-note').textContent =
+      `|stick|=${stickMag.toFixed(2)}（C1≥30, 软上限≤60）`;
+
+    document.getElementById('kv-robot').textContent = `(${vRx.toFixed(3)}, ${vRy.toFixed(3)}) m/s`;
+    document.getElementById('kv-robot-note').textContent = state.c4Bug
+      ? `⚠ 实车世界方向偏了 ${(-state.yawDeg).toFixed(0)}°！`
+      : `下位机按 -yaw(${(-state.yawDeg).toFixed(0)}°) 实时抵消车头转动`;
+
+    const c4Line = state.c4Bug
+      ? `<span class="hl-r">⚠ C4 错误已开启：实际代入 Δ_err = Δ + yaw = ${(usedDelta * RAD2DEG).toFixed(1)}°，下位机再旋 -yaw → 净方向偏差 ${(-state.yawDeg).toFixed(1)}°！</span>\n`
+      : `<span class="hl-g">✓ 仅旋转一次 Δ = ${state.deltaDeg.toFixed(1)}°（不减 yaw），无论车头朝哪，实车世界方向 ≡ φ_cmd</span>\n`;
+
+    document.getElementById('math-box').innerHTML =
+      `<span class="hl-o">1) Frenet 纠偏</span>: φ_cmd = ${(proj.phi_ref * RAD2DEG).toFixed(1)}° − atan2(${K_LAT}×${proj.e_lat.toFixed(2)}, ${state.speed.toFixed(2)}) = <b>${(phiCmd * RAD2DEG).toFixed(1)}°</b>\n` +
+      `<span class="hl-g">2) odom 世界系</span>: vx=${vxW.toFixed(3)}, vy=${vyW.toFixed(3)} m/s\n` +
+      `<span class="hl-b">3) world→chassis</span>: cx = vx·cos(Δ)+vy·sin(Δ) = ${cxVel.toFixed(3)}, cy = −vx·sin(Δ)+vy·cos(Δ) = ${cyVel.toFixed(3)}\n` +
+      `<span class="hl-b">4) C5 矢量死区</span>: |stick| = clamp(${vMag.toFixed(2)}×95.48+10.9, 30, 60) = ${stickMag.toFixed(2)} → <b>(${stickX.toFixed(2)}, ${stickY.toFixed(2)})</b>\n` +
+      `<span class="hl-p">5) 固件车体系</span>: v_robot = R(−${state.yawDeg.toFixed(0)}°)·v_actual = (${vRx.toFixed(3)}, ${vRy.toFixed(3)}) m/s\n` +
+      c4Line;
+
+    // 30 字节帧
+    const frame = encodeRadarFrame(stickX, stickY, 0);
+    const fbWrap = document.getElementById('frame-bytes');
+    fbWrap.innerHTML = '';
+    frame.forEach((b, idx) => {
+      let cls = 'fb';
+      if (idx === 0 || idx === 29) cls += ' head';
+      else if (idx >= 1 && idx <= 4) cls += state.c4Bug ? ' err' : ' x';
+      else if (idx >= 5 && idx <= 8) cls += state.c4Bug ? ' err' : ' y';
+      else if (idx === 28) cls += ' chk';
+      const el = document.createElement('span');
+      el.className = cls;
+      el.textContent = b.toString(16).padStart(2, '0');
+      el.title = `byte[${idx}]`;
+      fbWrap.appendChild(el);
+    });
+
+    const fs = document.getElementById('frame-status');
+    if (state.c4Bug && Math.abs(state.yawDeg) > 1) {
+      fs.className = 'badge red';
+      fs.textContent = 'C4 ERROR · 方向错乱';
+    } else {
+      fs.className = 'badge green';
+      fs.textContent = 'VALID · 30B C5 矢量保向';
+    }
+  }
+
+  // 画布拖动小车
+  let dragging = false;
+  function clientToWorld(evt) {
+    const rect = svg.getBoundingClientRect();
+    const vb = svg.viewBox.baseVal;
+    const sx = vb.x + ((evt.clientX - rect.left) / rect.width) * vb.width;
+    const sy = vb.y + ((evt.clientY - rect.top) / rect.height) * vb.height;
+    return fromSvg(sx, sy);
+  }
+  svg.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    svg.setPointerCapture(e.pointerId);
+    const [wx, wy] = clientToWorld(e);
+    state.rx = clamp(wx, -1.85, 1.85);
+    state.ry = clamp(wy, -1.60, 1.60);
+    render();
+  });
+  svg.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const [wx, wy] = clientToWorld(e);
+    state.rx = clamp(wx, -1.85, 1.85);
+    state.ry = clamp(wy, -1.60, 1.60);
+    render();
+  });
+  svg.addEventListener('pointerup', () => { dragging = false; });
+  svg.addEventListener('pointercancel', () => { dragging = false; });
+
+  // 滑块事件
+  slDelta.addEventListener('input', () => { state.deltaDeg = parseFloat(slDelta.value); render(); });
+  slYaw.addEventListener('input',   () => { state.yawDeg   = parseFloat(slYaw.value);   render(); });
+  slPsi.addEventListener('input',   () => { state.psiDeg   = parseFloat(slPsi.value);   render(); });
+  slSpeed.addEventListener('input', () => { state.speed    = parseFloat(slSpeed.value); render(); });
+  slX0.addEventListener('input',    () => { state.x0       = parseFloat(slX0.value);    render(); });
+  slY0.addEventListener('input',    () => { state.y0       = parseFloat(slY0.value);    render(); });
+  chkC4.addEventListener('change',  () => { state.c4Bug    = chkC4.checked;             render(); });
+
+  // 图层显隐
+  ['field', 'odom', 'frenet', 'cw', 'robot'].forEach((k) => {
+    document.getElementById(`vis-${k}`).addEventListener('change', (e) => {
+      state.vis[k] = e.target.checked;
+      render();
+    });
+  });
+
+  // 路径切换
+  document.querySelectorAll('[data-path]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.pathKind = b.dataset.path;
+      const p = buildPath(state.pathKind, state.x0, state.y0);
+      state.rx = p[0][0] - 0.14;
+      state.ry = p[0][1] + 0.25;
+      if (state.pathKind === '+x') { state.rx = state.x0 + 0.35; state.ry = state.y0 + 0.16; }
+      if (state.pathKind === '-x') { state.rx = state.x0 - 0.35; state.ry = state.y0 - 0.16; }
+      if (state.pathKind === '+y') { state.rx = state.x0 - 0.16; state.ry = state.y0 + 0.35; }
+      if (state.pathKind === '-y') { state.rx = state.x0 + 0.16; state.ry = state.y0 - 0.35; }
+      render();
+    });
+  });
+  document.getElementById('btn-reset-pos').addEventListener('click', () => {
+    state.rx = state.x0;
+    state.ry = state.y0;
+    render();
+  });
+
+  // 情景预设按钮
+  function setPresetActive(id) {
+    ['pre-align', 'pre-1213', 'pre-yaw', 'pre-rel', 'pre-c4'].forEach((pid) => {
+      document.getElementById(pid).classList.toggle('on', pid === id);
+    });
+  }
+  document.getElementById('pre-align').addEventListener('click', () => {
+    setPresetActive('pre-align');
+    Object.assign(state, { pathKind: '+y', deltaDeg: 0, yawDeg: 0, psiDeg: 0, x0: 0, y0: 0, rx: -0.18, ry: 0.35, c4Bug: false });
+    render();
+  });
+  document.getElementById('pre-1213').addEventListener('click', () => {
+    setPresetActive('pre-1213');
+    Object.assign(state, { pathKind: '+y', deltaDeg: -82.1, yawDeg: 0, psiDeg: 0, x0: 0, y0: 0, rx: -0.12, ry: 0.40, c4Bug: false });
+    render();
+  });
+  document.getElementById('pre-yaw').addEventListener('click', () => {
+    setPresetActive('pre-yaw');
+    Object.assign(state, { pathKind: '+y', deltaDeg: -82.1, yawDeg: 65, psiDeg: 15, x0: 0, y0: 0, rx: -0.15, ry: 0.40, c4Bug: false });
+    render();
+  });
+  document.getElementById('pre-rel').addEventListener('click', () => {
+    setPresetActive('pre-rel');
+    Object.assign(state, { pathKind: '-x', deltaDeg: -82.1, yawDeg: 20, psiDeg: 0, x0: 0.50, y0: -0.30, rx: 0.15, ry: -0.45, c4Bug: false });
+    render();
+  });
+  document.getElementById('pre-c4').addEventListener('click', () => {
+    setPresetActive('pre-c4');
+    Object.assign(state, { pathKind: '+y', deltaDeg: -82.1, yawDeg: 65, psiDeg: 0, x0: 0, y0: 0, rx: -0.12, ry: 0.40, c4Bug: true });
+    render();
+  });
+
+  // 链路节点 ↔ 百科卡片联动高亮
+  function highlightFrame(fid) {
+    state.focusFrame = fid;
+    document.querySelectorAll('.fnode').forEach((n) => n.classList.toggle('active', n.dataset.frame === fid));
+    document.querySelectorAll('.fcard').forEach((c) => c.classList.toggle('active', c.dataset.card === fid));
+    const card = document.querySelector(`.fcard[data-card="${fid}"]`);
+    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  document.querySelectorAll('[data-frame]').forEach((el) => {
+    el.addEventListener('click', () => highlightFrame(el.dataset.frame));
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

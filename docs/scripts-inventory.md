@@ -19,6 +19,7 @@
 | 环境（source） | `env.sh` / `rosenv` | 自己手写 source 链 |
 | 串口通不通（只读） | `check-serial.sh` | `chassis-scan.py`（会发帧） |
 | 点一下底盘看动不动 | `chassis-jog.py` | — |
+| 四方向闭环直线跑测 | `closed-jog.py`（薄包装 → `gps_pp_test`） | — |
 | 量 ψ / Δ（真源） | **`imu3-probe.py`**（三源） | `axis-probe.py`（单源）、`chassis-frame-probe.py` |
 | 量线速度/角速度标定 | `calib-speed.py` / `calib-wz.py` | — |
 | 开跑前看四周净空 | `clearance.py` | — |
@@ -74,6 +75,7 @@
 | 脚本 | 作用 |
 | --- | --- |
 | `move.py` | 闭环挪车：给世界系位移，用 odom 反馈挪到位 |
+| `closed-jog.py` | 四方向闭环跑测薄包装（参数对标 `chassis-jog.py`，只调 `ros2 run gps gps_pp_test`，不自开串口） |
 | `maneuver.py` | 靠墙 + 摆正：两阶段闭环机动 |
 | `path-follow.py` | 定速跑 `tst_path_1` 折线（Python 版纯追踪，带 `--calibrate` 实测 ψ） |
 | `judge-run.py` | 车体判读：从 bag/csv 复算均速、σ/CV、停顿、速度方向偏差、横偏、跳变、航向抖动 |

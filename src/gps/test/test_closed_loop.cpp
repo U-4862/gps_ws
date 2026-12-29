@@ -124,6 +124,100 @@ void testPathLib()
         check(angleDiffDeg(spec.phiAt(1.6f), nav::kPi) < 5.0f, "arctan s=1.6 ~ 180 deg");
         check(angleDiffDeg(spec.phiAt(2.6f), nav::kHalfPi) < 10.0f, "arctan s=2.6 ~ +90 deg");
     }
+
+    // arctan_rev 预设、rotatePath 与 resolvePathPreset 单一真相源验证
+    {
+        const auto fwd = nav::presetPath("arctan", 1.0f);
+        const auto rev = nav::presetPath("arctan_rev", 1.0f);
+        check(rev.size() == fwd.size() && rev.size() > 100, "arctan_rev point count matches arctan");
+        checkNear(rev.front().x, 0.0f, 1e-5f, "arctan_rev starts at x=0");
+        checkNear(rev.front().y, 0.0f, 1e-5f, "arctan_rev starts at y=0");
+        checkNear(rev.back().x, -fwd.back().x, 1e-3f, "arctan_rev goal x = -arctan goal x");
+        checkNear(rev.back().y, -fwd.back().y, 1e-3f, "arctan_rev goal y = -arctan goal y");
+        checkNear(nav::polylineLength(rev), 2.666f, 0.02f, "arctan_rev length ~= 2.666m");
+
+        const auto res_rev = nav::resolvePathPreset("arctan_rev", 1.0f, 0.0f);
+        check(res_rev.use_arctan_spec, "resolvePathPreset(arctan_rev) enables arctan_spec");
+        // 首段 -y (-90°)，中段 +x (0°)，末段 -y (-90°)
+        check(angleDiffDeg(res_rev.arctan_spec.phiAt(0.1f), -nav::kHalfPi) < 3.0f, "arctan_rev s=0.1 ~ -90 deg");
+        check(angleDiffDeg(res_rev.arctan_spec.phiAt(1.6f), 0.0f) < 5.0f, "arctan_rev s=1.6 ~ 0 deg");
+        check(angleDiffDeg(res_rev.arctan_spec.phiAt(2.6f), -nav::kHalfPi) < 10.0f, "arctan_rev s=2.6 ~ -90 deg");
+
+        // arctan + 180° 旋转与 arctan_rev 完全重合
+        const auto res_rot180 = nav::resolvePathPreset("arctan", 1.0f, 180.0f);
+        checkNear(res_rot180.points.back().x, res_rev.points.back().x, 1e-3f, "arctan+180deg x == arctan_rev x");
+        checkNear(res_rot180.points.back().y, res_rev.points.back().y, 1e-3f, "arctan+180deg y == arctan_rev y");
+
+        // rotatePath 与普通折线预设（l_turn 逆时针转 90°: +y->-x 变为 -x->-y）
+        const auto l_rot = nav::resolvePathPreset("l_turn", 1.0f, 90.0f);
+        check(!l_rot.use_arctan_spec, "resolvePathPreset(l_turn) does not enable arctan_spec");
+        checkNear(l_rot.points.back().x, -0.8f, 1e-4f, "l_turn +90deg goal x = -0.8");
+        checkNear(l_rot.points.back().y, -0.8f, 1e-4f, "l_turn +90deg goal y = -0.8");
+
+        const auto unit_rot = nav::rotatePath({{1.0f, 0.0f}}, nav::kHalfPi);
+        checkNear(unit_rot.front().x, 0.0f, 1e-5f, "rotatePath (1,0) +90deg x=0");
+        checkNear(unit_rot.front().y, 1.0f, 1e-5f, "rotatePath (1,0) +90deg y=1");
+    }
+
+    // 四方向直线路径生成、预设名、平移与 chassis-jog 参数解析
+    {
+        const struct {
+            const char* preset;
+            nav::CardinalDir dir;
+            float gx;
+            float gy;
+        } kDirs[] = {
+            {"straight_px", nav::CardinalDir::PosX, +1.0f,  0.0f},
+            {"straight_nx", nav::CardinalDir::NegX, -1.0f,  0.0f},
+            {"straight_py", nav::CardinalDir::PosY,  0.0f, +1.0f},
+            {"straight_ny", nav::CardinalDir::NegY,  0.0f, -1.0f},
+        };
+        for (const auto& d : kDirs) {
+            check(nav::isCardinalStraightPath(d.preset), "preset recognized as cardinal");
+            const auto p = nav::presetPath(d.preset, 1.2f);
+            check(p.size() >= 3, "cardinal straight has >=3 waypoints");
+            checkNear(p.front().x, 0.0f, 1e-5f, "cardinal starts at x=0");
+            checkNear(p.front().y, 0.0f, 1e-5f, "cardinal starts at y=0");
+            checkNear(p.back().x, d.gx * 1.2f, 1e-4f, "cardinal goal x");
+            checkNear(p.back().y, d.gy * 1.2f, 1e-4f, "cardinal goal y");
+            checkNear(nav::polylineLength(p), 1.2f, 1e-4f, "cardinal length");
+
+            const auto shifted = nav::translatePath(p, 0.45f, -0.80f);
+            checkNear(shifted.front().x, 0.45f, 1e-5f, "translate start x");
+            checkNear(shifted.front().y, -0.80f, 1e-5f, "translate start y");
+            checkNear(shifted.back().x, 0.45f + d.gx * 1.2f, 1e-4f, "translate goal x");
+            checkNear(shifted.back().y, -0.80f + d.gy * 1.2f, 1e-4f, "translate goal y");
+        }
+        check(!nav::isCardinalStraightPath("tst3"), "tst3 is not cardinal straight");
+        check(!nav::isCardinalStraightPath("arctan"), "arctan is not cardinal straight");
+
+        const float qnan = std::numeric_limits<float>::quiet_NaN();
+        const auto r_dir = nav::resolveCardinalRequest("-y", "", 0.8f, qnan, 0.28f);
+        check(r_dir.active && r_dir.ok && r_dir.dir == nav::CardinalDir::NegY, "resolve dir=-y");
+        checkNear(r_dir.distance_m, 0.8f, 1e-5f, "resolve dir=-y distance");
+
+        const auto r_ax_dist = nav::resolveCardinalRequest("", "x", -1.5f, qnan, 0.28f);
+        check(r_ax_dist.active && r_ax_dist.ok && r_ax_dist.dir == nav::CardinalDir::NegX,
+              "resolve axis=x distance=-1.5 -> -x");
+        checkNear(r_ax_dist.distance_m, 1.5f, 1e-5f, "resolve axis=x abs distance");
+
+        const auto r_ax_stick = nav::resolveCardinalRequest("", "y", 1.0f, -35.0f, 0.28f);
+        check(r_ax_stick.active && r_ax_stick.ok && r_ax_stick.dir == nav::CardinalDir::NegY,
+              "resolve axis=y stick=-35 -> -y");
+
+        const auto r_ax_spd = nav::resolveCardinalRequest("", "x", 1.0f, qnan, -0.28f);
+        check(r_ax_spd.active && r_ax_spd.ok && r_ax_spd.dir == nav::CardinalDir::NegX,
+              "resolve axis=x speed=-0.28 -> -x");
+
+        check(!nav::resolveCardinalRequest("", "z", 1.0f, qnan, 0.28f).ok,
+              "axis=z rejected in 2D closed-loop");
+        check(!nav::resolveCardinalRequest("+x", "x", 1.0f, qnan, 0.28f).ok,
+              "dir + axis together rejected");
+        check(!nav::resolveCardinalRequest("", "x", -1.0f, -35.0f, 0.28f).ok,
+              "double-negative distance+stick rejected");
+        check(!nav::resolveCardinalRequest("+x", "", -1.0f, qnan, 0.28f).ok,
+              "dir=+x with negative distance rejected");
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -224,6 +318,35 @@ void testActuatorMap()
             const auto st = ramp.step(turn_tgt, 0.05f, 120.0f, 30.0f);
             check(std::hypot(st.x, st.y) >= 29.99f, "StickRamp 90-deg turn keeps stick >= 30");
         }
+    }
+
+    // chassis-jog 风格 stick/speed 换算与 60 软上限闸门（唯一真值源）
+    {
+        const float qnan = std::numeric_limits<float>::quiet_NaN();
+        const auto s35 = nav::resolveSpeedAndStickCap(0.28f, 35.0f, 30.0f, 60.0f, false);
+        check(s35.ok && s35.used_stick && !s35.warn_below_min_stick, "stick=35 valid");
+        checkNear(s35.speed_mps, chassis_protocol::stick_to_world_vel(35.0f), 1e-5f,
+                  "stick=35 uses SerialChassis truth source");
+
+        // 低于死区 10.9 拒发
+        check(!nav::resolveSpeedAndStickCap(0.28f, 10.0f, 30.0f, 60.0f, false).ok,
+              "stick<=10.9 rejected");
+
+        // 低于 C1 下限 30 但高于死区：允许并置 warn_below_min_stick
+        const auto s25 = nav::resolveSpeedAndStickCap(0.28f, 25.0f, 30.0f, 60.0f, false);
+        check(s25.ok && s25.warn_below_min_stick, "stick=25 warns below C1 min_stick=30");
+
+        // 超过软上限 60：默认拒发，allow_full:=true 放行并自动抬高 effective_max_stick
+        check(!nav::resolveSpeedAndStickCap(0.28f, 75.0f, 30.0f, 60.0f, false).ok,
+              "stick=75 rejected without allow_full");
+        const auto s75 = nav::resolveSpeedAndStickCap(0.28f, 75.0f, 30.0f, 60.0f, true);
+        check(s75.ok && s75.effective_max_stick >= 74.99f, "stick=75 allowed with allow_full");
+
+        // speed_mps 折算超 60 同样受软上限拦下
+        check(!nav::resolveSpeedAndStickCap(0.80f, qnan, 30.0f, 60.0f, false).ok,
+              "high speed_mps rejected without allow_full");
+        check(nav::resolveSpeedAndStickCap(0.80f, qnan, 30.0f, 60.0f, true).ok,
+              "high speed_mps allowed with allow_full");
     }
 }
 
@@ -641,6 +764,174 @@ void testSilSweep()
     }
 }
 
+void testCardinalFourDirSil()
+{
+    std::printf("[6/6] V1 四方向闭环真实执行器 SIL（+y → -y → +x → -x 相对起点连续往返）\n");
+    std::printf("  %-24s | 到达 |  时长  | 末距cm | RMS cm | MAX cm | minStick\n", "方向段");
+    std::printf("  -------------------------+------+--------+--------+--------+--------+---------\n");
+
+    const struct {
+        const char* label;
+        nav::CardinalDir dir;
+        float dist_m;
+        float delta_err_deg;
+    } legs[] = {
+        {"1) +y 1.0m (Δ=+5°)", nav::CardinalDir::PosY, 1.0f, +5.0f},
+        {"2) -y 1.0m (Δ=-5°)", nav::CardinalDir::NegY, 1.0f, -5.0f},
+        {"3) +x 1.0m (Δ=+5°)", nav::CardinalDir::PosX, 1.0f, +5.0f},
+        {"4) -x 1.0m (Δ=-5°)", nav::CardinalDir::NegX, 1.0f, -5.0f},
+    };
+
+    float robot_x = 0.0f;
+    float robot_y = 0.0f;
+    const float dt = 1.0f / 30.0f;
+    const int odom_div = 3;
+    const int delay_ticks = 3;  // 100 ms @ 30 Hz
+
+    for (const auto& leg : legs) {
+        // 相对当前首帧位置平移路径（模拟 Gps_node relative_start:=true）
+        const auto base = nav::straightPath(leg.dir, leg.dist_m, 0.25f);
+        const auto path = nav::translatePath(base, robot_x, robot_y);
+
+        nav::TrackerConfig tcfg;
+        tcfg.law = nav::ControlLaw::FeedforwardFeedback;
+        tcfg.cruise_speed = 0.28f;
+        tcfg.arrive_tol = 0.15f;
+        tcfg.abort_lat_err = 0.35f;
+        tcfg.k_lat = 1.5f;
+
+        nav::ActuatorConfig acfg;
+        acfg.frame_delta_rad = -82.1f * nav::kPi / 180.0f;
+        acfg.min_move_stick = 30.0f;
+        acfg.max_stick = 60.0f;
+        acfg.vector_deadzone = true;
+
+        nav::SupervisorConfig scfg;
+        scfg.ramp_duration_s = 0.3f;
+        scfg.stop_hold_s = 0.3f;
+        scfg.max_run_s = 20.0f;
+        scfg.max_odom_age_ms = 300;
+
+        nav::Supervisor sup(scfg);
+        nav::StickRamp ramp;
+
+        const float delta_real = acfg.frame_delta_rad + leg.delta_err_deg * nav::kPi / 180.0f;
+        float vx_act = 0.0f;
+        float vy_act = 0.0f;
+        bool moving = false;
+        float deadtime_acc = 0.0f;
+
+        struct OdomSample { double t; float x; float y; };
+        std::deque<OdomSample> pipe;
+        OdomSample last_odom{0.0, robot_x, robot_y};
+
+        float last_s = -1.0f;
+        float min_track_stick = 999.0f;
+        float lat_max = 0.0f;
+        double lat_sq = 0.0;
+        int lat_cnt = 0;
+        bool arrived = false;
+        float dur_s = 0.0f;
+        std::string abort_reason;
+
+        for (int tick = 0; tick < 800; ++tick) {
+            const double t = tick * static_cast<double>(dt);
+            if (tick % odom_div == 0) {
+                pipe.push_back({t, robot_x + deterministicNoise(tick, 3),
+                                robot_y + deterministicNoise(tick, 4)});
+            }
+            while (!pipe.empty() && (t - pipe.front().t) >= delay_ticks * dt - 1e-5) {
+                last_odom = pipe.front();
+                pipe.pop_front();
+            }
+
+            const int64_t age_ms = static_cast<int64_t>((t - last_odom.t) * 1000.0);
+            const nav::TrackerState st{last_odom.x, last_odom.y, 0.0f};
+            const nav::TrackerOutput tout = nav::computeTracker(st, path, tcfg, last_s);
+
+            nav::SupervisorInput sin;
+            sin.t_mono_s = t;
+            sin.has_odom = true;
+            sin.odom_age_ms = age_ms;
+            sin.link_ok = true;
+            sin.track = tout;
+            const nav::SupervisorDecision dec = sup.step(sin);
+
+            radar_msg cmd = nav::zeroRadarMsg();
+            if (dec.emit_motion) {
+                last_s = tout.s;
+                const auto act = nav::mapWorldVelocity(tout.vx_w, tout.vy_w, 0.0f, acfg);
+                cmd = ramp.step(act.msg, dt, acfg.ramp_rate_stick_per_s, acfg.min_move_stick);
+                if (dec.state == nav::FsmState::TRACK) {
+                    min_track_stick = std::min(min_track_stick, std::hypot(cmd.x, cmd.y));
+                }
+            } else if (dec.state == nav::FsmState::ABORT) {
+                ramp.reset();
+            } else {
+                cmd = ramp.step(nav::zeroRadarMsg(), dt, acfg.ramp_rate_stick_per_s);
+            }
+
+            if (dec.state == nav::FsmState::TRACK) {
+                const auto p = nav::projectPolyline(robot_x, robot_y, path);
+                const float ae = std::fabs(p.e_lat);
+                lat_max = std::max(lat_max, ae);
+                lat_sq += static_cast<double>(ae) * static_cast<double>(ae);
+                ++lat_cnt;
+            }
+
+            if (dec.finished) {
+                dur_s = static_cast<float>(t);
+                arrived = dec.abort_reason.empty();
+                abort_reason = dec.abort_reason;
+                break;
+            }
+
+            const float smag = std::hypot(cmd.x, cmd.y);
+            float tvx = 0.0f, tvy = 0.0f;
+            if (smag >= 28.0f) {
+                if (!moving) {
+                    deadtime_acc += dt;
+                    if (deadtime_acc >= 1.4f) moving = true;
+                }
+                if (moving) {
+                    const float spd = chassis_protocol::stick_to_world_vel(smag);
+                    const float vxc = spd * (cmd.x / smag);
+                    const float vyc = spd * (cmd.y / smag);
+                    const float c = std::cos(delta_real), s = std::sin(delta_real);
+                    tvx = c * vxc - s * vyc;
+                    tvy = s * vxc + c * vyc;
+                }
+            } else {
+                moving = false;
+                deadtime_acc = 0.0f;
+            }
+            const float alpha = dt / (0.12f + dt);
+            vx_act += alpha * (tvx - vx_act);
+            vy_act += alpha * (tvy - vy_act);
+            robot_x += vx_act * dt;
+            robot_y += vy_act * dt;
+        }
+
+        const float end_err = std::hypot(robot_x - path.back().x, robot_y - path.back().y);
+        const float lat_rms = (lat_cnt > 0) ? static_cast<float>(std::sqrt(lat_sq / lat_cnt)) : 0.0f;
+        std::printf("  %-24s | %-4s | %5.2fs | %6.1f | %6.1f | %6.1f | %7.1f%s\n",
+                    leg.label, arrived ? "YES" : "NO", dur_s,
+                    end_err * 100.0f, lat_rms * 100.0f, lat_max * 100.0f, min_track_stick,
+                    abort_reason.empty() ? "" : ("  [ABORT:" + abort_reason + "]").c_str());
+
+        check(arrived, leg.label, "cardinal SIL arrived");
+        check(end_err <= 0.15f, leg.label, "cardinal SIL end_err <= 15 cm");
+        check(lat_rms <= 0.06f, leg.label, "cardinal SIL lat_rms <= 6 cm");
+        check(min_track_stick >= 29.9f, leg.label, "cardinal SIL C1 min_track_stick >= 30");
+    }
+
+    // 四方向往返后应回到原点附近
+    const float return_err = std::hypot(robot_x, robot_y);
+    std::printf("  [四方向往返闭环落点] (%.3f, %.3f), 距原点 %.1f cm\n",
+                robot_x, robot_y, return_err * 100.0f);
+    check(return_err <= 0.25f, "4-dir round-trip returns near origin");
+}
+
 }  // namespace
 
 int main()
@@ -650,6 +941,7 @@ int main()
     testTracker();
     testSupervisor();
     testSilSweep();
+    testCardinalFourDirSil();
 
     std::printf("\n============================================================\n");
     std::printf("closed_loop L0+V1: %d/%d passed (%d failed)\n",
